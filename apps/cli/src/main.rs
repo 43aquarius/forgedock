@@ -1,0 +1,111 @@
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use fd_core::PolicyEngine;
+use fd_hub::{approval::ApprovalManager, build_router, events::ConsoleEvent, mesh::NodeRegistry, HubState};
+use fd_mcp_proxy::{skills::SkillLoader, upstream::McpAggregator};
+use fd_runner::{run_node_loop, RunnerConfig};
+use fd_storage::Storage;
+use fd_tools_dev::job::JobManager;
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use tokio::sync::broadcast;
+
+#[derive(Parser)]
+#[command(name = "forgedock", about = "Engineering-grade Multi-Node MCP Runtime")]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    Local {
+        #[arg(long, default_value = ".")]
+        workspace: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:8765")]
+        listen: SocketAddr,
+        #[arg(long, env = "FORGEDOCK_TOKEN", default_value = "dev-token-change-me")]
+        token: String,
+        #[arg(long, default_value = ".forgedock/skills")]
+        skills_dir: PathBuf,
+    },
+    Hub {
+        #[arg(long, default_value = "0.0.0.0:8765")]
+        listen: SocketAddr,
+        #[arg(long, env = "FORGEDOCK_TOKEN")]
+        token: String,
+        #[arg(long, default_value = ".forgedock/skills")]
+        skills_dir: PathBuf,
+    },
+    Node {
+        #[arg(long)]
+        hub: String,
+        #[arg(long)]
+        id: String,
+        #[arg(long, default_value = ".")]
+        workspace: PathBuf,
+        #[arg(long, env = "FORGEDOCK_TOKEN")]
+        token: String,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt::init();
+    let cli = Cli::parse();
+
+    match cli.command {
+        Commands::Local { workspace, listen, token, skills_dir } => {
+            start_hub(workspace.canonicalize()?, listen, token, skills_dir).await?;
+        }
+        Commands::Hub { listen, token, skills_dir } => {
+            start_hub(std::env::current_dir()?, listen, token, skills_dir).await?;
+        }
+        Commands::Node { hub, id, workspace, token } => {
+            run_node_loop(RunnerConfig {
+                hub_ws_url: hub,
+                node_id: id,
+                token,
+                workspace_root: workspace.canonicalize()?,
+            })
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn start_hub(workspace_root: PathBuf, listen: SocketAddr, token: String, skills_dir: PathBuf) -> Result<()> {
+    let storage = Storage::connect("sqlite://forgedock.db?mode=rwc").await?;
+    let (event_tx, _) = broadcast::channel::<ConsoleEvent>(512);
+    let (job_log_tx, mut job_log_rx) = broadcast::channel(512);
+
+    let tx_clone = event_tx.clone();
+    tokio::spawn(async move {
+        while let Ok((job_id, line)) = job_log_rx.recv().await {
+            let _ = tx_clone.send(ConsoleEvent::JobLog {
+                job_id,
+                seq: line.seq,
+                stream: line.stream,
+                text: line.text,
+            });
+        }
+    });
+
+    let state = HubState {
+        workspace_root,
+        bearer_token: token,
+        storage,
+        policy: Arc::new(PolicyEngine::default()),
+        jobs: JobManager::new(Some(job_log_tx)),
+        nodes: NodeRegistry::default(),
+        approvals: ApprovalManager::default(),
+        skills: SkillLoader::new(skills_dir),
+        mcp_proxy: McpAggregator::default(),
+        event_tx,
+    };
+
+    let app = build_router(state);
+    tracing::info!("ForgeDock listening on http://{} (MCP: /mcp, Console: /)", listen);
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    axum::serve(listener, app).await?;
+    Ok(())
+}

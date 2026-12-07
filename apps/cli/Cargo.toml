@@ -1,0 +1,23 @@
+[package]
+name = "forgedock-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "forgedock"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+clap = { workspace = true }
+fd-core = { path = "../../crates/fd-core" }
+fd-hub = { path = "../../crates/fd-hub" }
+fd-mcp-proxy = { path = "../../crates/fd-mcp-proxy" }
+fd-runner = { path = "../../crates/fd-runner" }
+fd-storage = { path = "../../crates/fd-storage" }
+fd-tools-dev = { path = "../../crates/fd-tools-dev" }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
