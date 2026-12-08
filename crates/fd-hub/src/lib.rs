@@ -215,6 +215,7 @@ async fn process_mcp_request(
             .into_response();
     }
 
+    tracing::info!(session = %session_id, method = %req.method, "MCP request");
     let resp = match req.method.as_str() {
         "initialize" => JsonRpcResponse::ok(
             req.id,

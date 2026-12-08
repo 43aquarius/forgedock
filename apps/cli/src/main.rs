@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use fd_core::PolicyEngine;
 use fd_hub::{approval::ApprovalManager, build_router, events::ConsoleEvent, mesh::NodeRegistry, HubState};
@@ -8,9 +8,14 @@ use fd_storage::Storage;
 use fd_tools_dev::job::{JobManager, JobOutputLine};
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::sync::broadcast;
+use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
-#[command(name = "forgedock", about = "Engineering-grade Multi-Node MCP Runtime")]
+#[command(
+    name = "forgedock",
+    version,
+    about = "Engineering-grade Multi-Node MCP Runtime"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -48,24 +53,52 @@ enum Commands {
     },
 }
 
+fn normalize_workspace(path: PathBuf) -> Result<PathBuf> {
+    let canon = path
+        .canonicalize()
+        .with_context(|| format!("Workspace directory not found: {}", path.display()))?;
+    #[cfg(windows)]
+    {
+        let s = canon.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            return Ok(PathBuf::from(stripped));
+        }
+    }
+    Ok(canon)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt::init();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn,hyper=warn")),
+        )
+        .init();
+
     let cli = Cli::parse();
 
     match cli.command {
         Commands::Local { workspace, listen, token, skills_dir } => {
-            start_hub(workspace.canonicalize()?, listen, token, skills_dir).await?;
+            let ws = normalize_workspace(workspace)?;
+            start_hub("local", ws, listen, token, skills_dir).await?;
         }
         Commands::Hub { listen, token, skills_dir } => {
-            start_hub(std::env::current_dir()?, listen, token, skills_dir).await?;
+            let ws = normalize_workspace(std::env::current_dir()?)?;
+            start_hub("hub", ws, listen, token, skills_dir).await?;
         }
         Commands::Node { hub, id, workspace, token } => {
+            let ws = normalize_workspace(workspace)?;
+            println!("ForgeDock v{} [node]", env!("CARGO_PKG_VERSION"));
+            println!("  Node ID   : {}", id);
+            println!("  Hub URL   : {}", hub);
+            println!("  Workspace : {}", ws.display());
+            println!("Connecting to Hub... (Press Ctrl+C to stop)");
             run_node_loop(RunnerConfig {
                 hub_ws_url: hub,
                 node_id: id,
                 token,
-                workspace_root: workspace.canonicalize()?,
+                workspace_root: ws,
             })
             .await?;
         }
@@ -73,8 +106,16 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn start_hub(workspace_root: PathBuf, listen: SocketAddr, token: String, skills_dir: PathBuf) -> Result<()> {
-    let storage = Storage::connect("sqlite://forgedock.db?mode=rwc").await?;
+async fn start_hub(
+    mode: &str,
+    workspace_root: PathBuf,
+    listen: SocketAddr,
+    token: String,
+    skills_dir: PathBuf,
+) -> Result<()> {
+    let storage = Storage::connect("sqlite://forgedock.db?mode=rwc")
+        .await
+        .context("Failed to initialize SQLite storage (forgedock.db)")?;
     let (event_tx, _) = broadcast::channel::<ConsoleEvent>(512);
     let (job_log_tx, mut job_log_rx) = broadcast::channel::<(String, JobOutputLine)>(512);
 
@@ -90,6 +131,7 @@ async fn start_hub(workspace_root: PathBuf, listen: SocketAddr, token: String, s
         }
     });
 
+    let ws_display = workspace_root.display().to_string();
     let state = HubState {
         workspace_root,
         bearer_token: token,
@@ -104,8 +146,21 @@ async fn start_hub(workspace_root: PathBuf, listen: SocketAddr, token: String, s
     };
 
     let app = build_router(state);
-    tracing::info!("ForgeDock v{} listening on http://{} (MCP: /mcp or /mcp/<token>, Console: /)", env!("CARGO_PKG_VERSION"), listen);
-    let listener = tokio::net::TcpListener::bind(listen).await?;
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .with_context(|| format!("Failed to bind address {} (is the port already in use?)", listen))?;
+
+    println!("============================================================");
+    println!("  ForgeDock v{} ({} mode) is running!", env!("CARGO_PKG_VERSION"), mode);
+    println!("  Console   : http://{}/", listen);
+    println!("  Health    : http://{}/health", listen);
+    println!("  MCP URL   : http://{}/mcp  (Bearer Header)", listen);
+    println!("  MCP Web   : http://{}/mcp/<YOUR_TOKEN>  (Path Auth)", listen);
+    println!("  Workspace : {}", ws_display);
+    println!("  Press Ctrl+C to stop.");
+    println!("============================================================");
+
+    tracing::info!("Server ready on http://{}", listen);
     axum::serve(listener, app).await?;
     Ok(())
 }
