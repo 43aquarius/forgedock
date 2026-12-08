@@ -18,15 +18,18 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bin: forgedock.exe
-            asset: forgedock-windows-x64.exe
+            asset: forgedock.exe
+            archive: false
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bin: forgedock
-            asset: forgedock-linux-x64
+            asset: forgedock-linux.tar.gz
+            archive: true
           - os: macos-latest
             target: aarch64-apple-darwin
             bin: forgedock
-            asset: forgedock-macos-arm64
+            asset: forgedock-macos.tar.gz
+            archive: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -47,7 +50,12 @@ jobs:
         run: cargo build --release -p forgedock-cli --target ${{ matrix.target }}
       - name: Prepare artifact
         shell: bash
-        run: cp target/${{ matrix.target }}/release/${{ matrix.bin }} ${{ matrix.asset }}
+        run: |
+          if [ "${{ matrix.archive }}" = "true" ]; then
+            tar -czf ${{ matrix.asset }} -C target/${{ matrix.target }}/release ${{ matrix.bin }}
+          else
+            cp target/${{ matrix.target }}/release/${{ matrix.bin }} ${{ matrix.asset }}
+          fi
       - name: Upload to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2

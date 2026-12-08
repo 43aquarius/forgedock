@@ -104,7 +104,7 @@ async fn start_hub(workspace_root: PathBuf, listen: SocketAddr, token: String, s
     };
 
     let app = build_router(state);
-    tracing::info!("ForgeDock listening on http://{} (MCP: /mcp, Console: /)", listen);
+    tracing::info!("ForgeDock v{} listening on http://{} (MCP: /mcp or /mcp/<token>, Console: /)", env!("CARGO_PKG_VERSION"), listen);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     axum::serve(listener, app).await?;
     Ok(())

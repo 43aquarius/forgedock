@@ -4,8 +4,8 @@ pub mod mesh;
 
 use axum::{
     extract::{Path, Query, State},
-    http::{header, HeaderMap, StatusCode, Uri},
-    response::IntoResponse,
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 use tokio::sync::broadcast;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{Any, CorsLayer};
 use uuid::Uuid;
 
 #[derive(Embed)]
@@ -42,9 +42,24 @@ pub struct HubState {
 }
 
 pub fn build_router(state: HubState) -> Router {
+    let cors = CorsLayer::permissive().expose_headers(Any);
     Router::new()
-        .route("/health", get(|| async { Json(json!({"status": "ok", "version": env!("CARGO_PKG_VERSION")})) }))
-        .route("/mcp", post(handle_mcp_post))
+        .route(
+            "/health",
+            get(|| async { Json(json!({"status": "ok", "version": env!("CARGO_PKG_VERSION")})) }),
+        )
+        .route(
+            "/mcp",
+            post(handle_mcp_post)
+                .get(handle_mcp_get)
+                .delete(handle_mcp_delete),
+        )
+        .route(
+            "/mcp/{token}",
+            post(handle_mcp_path_post)
+                .get(handle_mcp_get)
+                .delete(handle_mcp_delete),
+        )
         .route("/ws/node", get(mesh::handle_node_ws))
         .route("/api/events", get(handle_sse_events))
         .route("/api/nodes", get(handle_list_nodes))
@@ -56,7 +71,7 @@ pub fn build_router(state: HubState) -> Router {
         .route("/api/approvals", get(approval::handle_list_approvals))
         .route("/api/approvals/{id}/decide", post(approval::handle_decide_approval))
         .fallback(serve_console_asset)
-        .layer(CorsLayer::permissive())
+        .layer(cors)
         .with_state(state)
 }
 
@@ -81,7 +96,9 @@ async fn handle_git_diff(
     State(state): State<HubState>,
     Query(q): Query<GitDiffQuery>,
 ) -> Json<Value> {
-    match fd_tools_dev::exec_git_status_diff(&state.workspace_root, &json!({ "staged": q.staged })).await {
+    match fd_tools_dev::exec_git_status_diff(&state.workspace_root, &json!({ "staged": q.staged }))
+        .await
+    {
         Ok(diff) => Json(json!({ "diff": diff })),
         Err(e) => Json(json!({ "error": e.to_string() })),
     }
@@ -131,40 +148,98 @@ async fn serve_console_asset(uri: Uri) -> impl IntoResponse {
     (StatusCode::NOT_FOUND, "Console assets not embedded").into_response()
 }
 
+/// MCP Streamable HTTP: GET is optional; return 405 if server-initiated SSE stream is not offered.
+async fn handle_mcp_get() -> StatusCode {
+    StatusCode::METHOD_NOT_ALLOWED
+}
+
+/// MCP Streamable HTTP: DELETE terminates a session cleanly.
+async fn handle_mcp_delete() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
 async fn handle_mcp_post(
     State(state): State<HubState>,
     headers: HeaderMap,
     Json(req): Json<JsonRpcRequest>,
-) -> Result<Json<JsonRpcResponse>, StatusCode> {
-    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if auth != format!("Bearer {}", state.bearer_token) {
-        return Err(StatusCode::UNAUTHORIZED);
+) -> Response {
+    process_mcp_request(state, headers, None, req).await
+}
+
+async fn handle_mcp_path_post(
+    State(state): State<HubState>,
+    Path(path_token): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<JsonRpcRequest>,
+) -> Response {
+    process_mcp_request(state, headers, Some(path_token), req).await
+}
+
+async fn process_mcp_request(
+    state: HubState,
+    headers: HeaderMap,
+    path_token: Option<String>,
+    req: JsonRpcRequest,
+) -> Response {
+    let bearer_ok = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .map(|auth| auth == format!("Bearer {}", state.bearer_token))
+        .unwrap_or(false);
+    let path_ok = path_token
+        .as_deref()
+        .map(|t| t == state.bearer_token)
+        .unwrap_or(false);
+
+    if !bearer_ok && !path_ok {
+        return StatusCode::UNAUTHORIZED.into_response();
     }
 
     let session_id = headers
         .get("mcp-session-id")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("default_session");
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("sess_{}", &Uuid::new_v4().simple().to_string()[..12]));
+
+    let session_header_name = HeaderName::from_static("mcp-session-id");
+    let session_header_val =
+        HeaderValue::from_str(&session_id).unwrap_or_else(|_| HeaderValue::from_static("default"));
+
+    // MCP Streamable HTTP: JSON-RPC notifications (no `id` or `notifications/*`) must return 202 Accepted.
+    if req.method.starts_with("notifications/") || req.id.is_none() {
+        return (
+            StatusCode::ACCEPTED,
+            [(session_header_name, session_header_val)],
+        )
+            .into_response();
+    }
 
     let resp = match req.method.as_str() {
         "initialize" => JsonRpcResponse::ok(
             req.id,
             json!({
                 "protocolVersion": "2025-03-26",
-                "capabilities": { "tools": {} },
+                "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "ForgeDock", "version": env!("CARGO_PKG_VERSION") }
             }),
         ),
+        "ping" => JsonRpcResponse::ok(req.id, json!({})),
         "tools/list" => {
             let mut tools = core_tool_schemas();
             tools.extend(state.mcp_proxy.list_aggregated_tools().await);
             JsonRpcResponse::ok(req.id, json!({ "tools": tools }))
         }
-        "tools/call" => dispatch_tool(&state, session_id, req.id, &req.params).await,
+        "tools/call" => dispatch_tool(&state, &session_id, req.id, &req.params).await,
         _ => JsonRpcResponse::err(req.id, -32601, format!("Method not found: {}", req.method)),
     };
 
-    Ok(Json(resp))
+    (
+        StatusCode::OK,
+        [(session_header_name, session_header_val)],
+        Json(resp),
+    )
+        .into_response()
 }
 
 async fn dispatch_tool(
