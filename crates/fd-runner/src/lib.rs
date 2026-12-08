@@ -99,6 +99,10 @@ async fn execute_local_tool(root: &PathBuf, jobs: &JobManager, tool: &str, args:
             let jid = args["job_id"].as_str().unwrap_or("");
             jobs.kill(jid).await.map(|v| v.to_string())
         }
+        "ops_sys_info" => fd_tools_ops::exec_ops_sys_info(args).await,
+        "ops_docker_ps" => fd_tools_ops::exec_ops_docker_ps(args).await,
+        "ops_docker_logs" => fd_tools_ops::exec_ops_docker_logs(args).await,
+        "ops_docker_action" => fd_tools_ops::exec_ops_docker_action(args).await,
         _ => anyhow::bail!("Unsupported tool on node: {}", tool),
     }
 }

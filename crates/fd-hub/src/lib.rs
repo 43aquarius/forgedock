@@ -3,9 +3,9 @@ pub mod events;
 pub mod mesh;
 
 use axum::{
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode},
-    response::Html,
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, StatusCode, Uri},
+    response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
@@ -15,10 +15,17 @@ use fd_mcp_proxy::{skills::SkillLoader, upstream::McpAggregator};
 use fd_protocol::{core_tool_schemas, JsonRpcRequest, JsonRpcResponse, RiskLevel};
 use fd_storage::Storage;
 use fd_tools_dev::job::JobManager;
+use rust_embed::Embed;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 use tokio::sync::broadcast;
+use tower_http::cors::CorsLayer;
 use uuid::Uuid;
+
+#[derive(Embed)]
+#[folder = "../../apps/console/dist"]
+struct ConsoleAssets;
 
 #[derive(Clone)]
 pub struct HubState {
@@ -36,14 +43,56 @@ pub struct HubState {
 
 pub fn build_router(state: HubState) -> Router {
     Router::new()
-        .route("/", get(serve_console_html))
-        .route("/health", get(|| async { Json(json!({"status": "ok"})) }))
+        .route("/health", get(|| async { Json(json!({"status": "ok", "version": env!("CARGO_PKG_VERSION")})) }))
         .route("/mcp", post(handle_mcp_post))
         .route("/ws/node", get(mesh::handle_node_ws))
         .route("/api/events", get(handle_sse_events))
+        .route("/api/nodes", get(handle_list_nodes))
+        .route("/api/sysinfo", get(handle_sys_info))
+        .route("/api/git/diff", get(handle_git_diff))
+        .route("/api/policy", get(handle_policy_summary))
+        .route("/api/jobs", get(handle_list_jobs))
         .route("/api/jobs/{id}/kill", post(handle_kill_job))
+        .route("/api/approvals", get(approval::handle_list_approvals))
         .route("/api/approvals/{id}/decide", post(approval::handle_decide_approval))
+        .fallback(serve_console_asset)
+        .layer(CorsLayer::permissive())
         .with_state(state)
+}
+
+async fn handle_list_nodes(State(state): State<HubState>) -> Json<Value> {
+    Json(state.nodes.list_nodes().await)
+}
+
+async fn handle_sys_info() -> Json<Value> {
+    let info = tokio::task::spawn_blocking(|| fd_tools_ops::collect_sys_info(5))
+        .await
+        .unwrap_or_else(|e| json!({ "error": e.to_string() }));
+    Json(info)
+}
+
+#[derive(Deserialize)]
+struct GitDiffQuery {
+    #[serde(default)]
+    staged: bool,
+}
+
+async fn handle_git_diff(
+    State(state): State<HubState>,
+    Query(q): Query<GitDiffQuery>,
+) -> Json<Value> {
+    match fd_tools_dev::exec_git_status_diff(&state.workspace_root, &json!({ "staged": q.staged })).await {
+        Ok(diff) => Json(json!({ "diff": diff })),
+        Err(e) => Json(json!({ "error": e.to_string() })),
+    }
+}
+
+async fn handle_policy_summary(State(state): State<HubState>) -> Json<Value> {
+    Json(state.policy.rules_summary())
+}
+
+async fn handle_list_jobs(State(state): State<HubState>) -> Json<Value> {
+    Json(state.jobs.list_jobs().await)
 }
 
 async fn handle_kill_job(
@@ -54,6 +103,32 @@ async fn handle_kill_job(
         Ok(v) => Json(v),
         Err(e) => Json(json!({ "error": e.to_string() })),
     }
+}
+
+async fn serve_console_asset(uri: Uri) -> impl IntoResponse {
+    let raw_path = uri.path().trim_start_matches('/');
+    let path = if raw_path.is_empty() { "index.html" } else { raw_path };
+
+    if let Some(file) = ConsoleAssets::get(path) {
+        let mime = mime_guess::from_path(path).first_or_octet_stream();
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, mime.as_ref().to_string())],
+            file.data.into_owned(),
+        )
+            .into_response();
+    }
+
+    if let Some(index) = ConsoleAssets::get("index.html") {
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string())],
+            index.data.into_owned(),
+        )
+            .into_response();
+    }
+
+    (StatusCode::NOT_FOUND, "Console assets not embedded").into_response()
 }
 
 async fn handle_mcp_post(
@@ -77,7 +152,7 @@ async fn handle_mcp_post(
             json!({
                 "protocolVersion": "2025-03-26",
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "ForgeDock", "version": "0.1.0" }
+                "serverInfo": { "name": "ForgeDock", "version": env!("CARGO_PKG_VERSION") }
             }),
         ),
         "tools/list" => {
@@ -131,7 +206,16 @@ async fn dispatch_tool(
     let exec_res: anyhow::Result<String> = if target_node != "local"
         && matches!(
             tool_name,
-            "fs_read" | "fs_patch" | "git_status_diff" | "shell_exec" | "job_poll" | "job_kill"
+            "fs_read"
+                | "fs_patch"
+                | "git_status_diff"
+                | "shell_exec"
+                | "job_poll"
+                | "job_kill"
+                | "ops_sys_info"
+                | "ops_docker_ps"
+                | "ops_docker_logs"
+                | "ops_docker_action"
         ) {
         state
             .nodes
@@ -155,7 +239,12 @@ async fn dispatch_tool(
                 let cwd = match args.get("cwd").and_then(|v| v.as_str()) {
                     Some(sub) => match resolve_safe_path(&state.workspace_root, sub) {
                         Ok(p) => p,
-                        Err(e) => return JsonRpcResponse::ok(id, json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] })),
+                        Err(e) => {
+                            return JsonRpcResponse::ok(
+                                id,
+                                json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+                            )
+                        }
                     },
                     None => state.workspace_root.clone(),
                 };
@@ -186,6 +275,10 @@ async fn dispatch_tool(
                     .await
                     .map(|v| v.to_string())
             }
+            "ops_sys_info" => fd_tools_ops::exec_ops_sys_info(&args).await,
+            "ops_docker_ps" => fd_tools_ops::exec_ops_docker_ps(&args).await,
+            "ops_docker_logs" => fd_tools_ops::exec_ops_docker_logs(&args).await,
+            "ops_docker_action" => fd_tools_ops::exec_ops_docker_action(&args).await,
             _ => Err(anyhow::anyhow!("Unknown tool: {}", tool_name)),
         }
     };
@@ -219,60 +312,4 @@ async fn dispatch_tool(
             )
         }
     }
-}
-
-async fn serve_console_html() -> Html<&'static str> {
-    Html(r#"<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8"><title>ForgeDock Runtime Console</title>
-<style>
-  body { margin:0; background:#0d1117; color:#c9d1d9; font-family:ui-monospace,Consolas,monospace; font-size:13px; }
-  header { padding:12px 16px; border-bottom:1px solid #30363d; display:flex; justify-content:space-between; }
-  #feed { padding:12px 16px; display:flex; flex-direction:column; gap:8px; }
-  .row { padding:8px 12px; border-left:3px solid #30363d; background:#161b22; white-space:pre-wrap; }
-  .tool_started { border-color:#58a6ff; }
-  .tool_finished { border-color:#3fb950; }
-  .approval_requested { border-color:#d29922; background:#2b2111; }
-  .job_log { border-color:#8b949e; font-size:12px; }
-  button { margin-right:8px; margin-top:6px; padding:4px 10px; cursor:pointer; border:1px solid #30363d; background:#21262d; color:#c9d1d9; }
-</style>
-</head>
-<body>
-  <header><strong>ForgeDock Runtime Console</strong><span id="st">Connecting...</span></header>
-  <div id="feed"></div>
-<script>
-  const feed = document.getElementById('feed');
-  const st = document.getElementById('st');
-  const es = new EventSource('/api/events');
-  es.onopen = () => st.textContent = 'Live (SSE)';
-  es.onerror = () => st.textContent = 'Reconnecting...';
-  async function decide(id, decision, el) {
-    await fetch('/api/approvals/' + id + '/decide', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision })
-    });
-    el.querySelectorAll('button').forEach(b => b.disabled = true);
-  }
-  es.addEventListener('console', e => {
-    const d = JSON.parse(e.data);
-    const el = document.createElement('div');
-    el.className = 'row ' + d.type;
-    el.textContent = `[${new Date().toLocaleTimeString()}] ${d.type.toUpperCase()} ` + JSON.stringify(d);
-    if (d.type === 'approval_requested') {
-      const box = document.createElement('div');
-      [['approved_once','批准一次'], ['approved_session','本会话放行'], ['rejected','拒绝']].forEach(([val, label]) => {
-        const btn = document.createElement('button');
-        btn.textContent = label;
-        btn.onclick = () => decide(d.approval_id, val, el);
-        box.appendChild(btn);
-      });
-      el.appendChild(box);
-    }
-    feed.prepend(el);
-  });
-</script>
-</body>
-</html>"#)
 }

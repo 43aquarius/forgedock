@@ -1,0 +1,7 @@
+target/
+node_modules/
+apps/console/dist/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store

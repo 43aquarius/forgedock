@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Result};
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -25,13 +26,36 @@ pub struct DecidePayload {
     pub note: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PendingApprovalInfo {
+    pub approval_id: String,
+    pub session_id: String,
+    pub node_id: String,
+    pub tool: String,
+    pub args_summary: String,
+}
+
+struct PendingEntry {
+    info: PendingApprovalInfo,
+    tx: oneshot::Sender<(ApprovalDecision, Option<String>)>,
+}
+
 #[derive(Clone, Default)]
 pub struct ApprovalManager {
-    pending: Arc<RwLock<HashMap<String, oneshot::Sender<(ApprovalDecision, Option<String>)>>>>,
+    pending: Arc<RwLock<HashMap<String, PendingEntry>>>,
     session_allowlist: Arc<RwLock<HashSet<(String, String)>>>,
 }
 
 impl ApprovalManager {
+    pub async fn list_pending(&self) -> Vec<PendingApprovalInfo> {
+        self.pending
+            .read()
+            .await
+            .values()
+            .map(|e| e.info.clone())
+            .collect()
+    }
+
     pub async fn request_or_bypass(
         &self,
         state: &HubState,
@@ -51,7 +75,17 @@ impl ApprovalManager {
 
         let approval_id = format!("apr_{}", &Uuid::new_v4().simple().to_string()[..10]);
         let (tx, rx) = oneshot::channel();
-        self.pending.write().await.insert(approval_id.clone(), tx);
+        let info = PendingApprovalInfo {
+            approval_id: approval_id.clone(),
+            session_id: session_id.to_string(),
+            node_id: node_id.to_string(),
+            tool: tool.to_string(),
+            args_summary: args_summary.to_string(),
+        };
+        self.pending
+            .write()
+            .await
+            .insert(approval_id.clone(), PendingEntry { info, tx });
 
         let _ = state.event_tx.send(ConsoleEvent::ApprovalRequested {
             approval_id: approval_id.clone(),
@@ -88,28 +122,33 @@ impl ApprovalManager {
         decision: ApprovalDecision,
         note: Option<String>,
     ) -> Result<()> {
-        let tx = self
+        let entry = self
             .pending
             .write()
             .await
             .remove(approval_id)
             .ok_or_else(|| anyhow!("Approval '{}' not found or already resolved", approval_id))?;
-        let _ = tx.send((decision, note));
+        let _ = entry.tx.send((decision, note));
         Ok(())
     }
+}
+
+pub async fn handle_list_approvals(State(state): State<HubState>) -> Json<Value> {
+    let pending = state.approvals.list_pending().await;
+    Json(json!({ "pending": pending }))
 }
 
 pub async fn handle_decide_approval(
     State(state): State<HubState>,
     Path(approval_id): Path<String>,
     Json(payload): Json<DecidePayload>,
-) -> Json<serde_json::Value> {
+) -> Json<Value> {
     match state
         .approvals
         .decide(&approval_id, payload.decision, payload.note)
         .await
     {
-        Ok(()) => Json(serde_json::json!({ "ok": true, "approval_id": approval_id })),
-        Err(e) => Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        Ok(()) => Json(json!({ "ok": true, "approval_id": approval_id })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
     }
 }

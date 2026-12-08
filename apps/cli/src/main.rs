@@ -5,7 +5,7 @@ use fd_hub::{approval::ApprovalManager, build_router, events::ConsoleEvent, mesh
 use fd_mcp_proxy::{skills::SkillLoader, upstream::McpAggregator};
 use fd_runner::{run_node_loop, RunnerConfig};
 use fd_storage::Storage;
-use fd_tools_dev::job::JobManager;
+use fd_tools_dev::job::{JobManager, JobOutputLine};
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::sync::broadcast;
 
@@ -76,7 +76,7 @@ async fn main() -> Result<()> {
 async fn start_hub(workspace_root: PathBuf, listen: SocketAddr, token: String, skills_dir: PathBuf) -> Result<()> {
     let storage = Storage::connect("sqlite://forgedock.db?mode=rwc").await?;
     let (event_tx, _) = broadcast::channel::<ConsoleEvent>(512);
-    let (job_log_tx, mut job_log_rx) = broadcast::channel(512);
+    let (job_log_tx, mut job_log_rx) = broadcast::channel::<(String, JobOutputLine)>(512);
 
     let tx_clone = event_tx.clone();
     tokio::spawn(async move {

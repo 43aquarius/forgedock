@@ -1,4 +1,6 @@
-use anyhow::{bail, Context, Result};
+#[cfg(windows)]
+use anyhow::bail;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -178,6 +180,23 @@ impl JobManager {
             "last_seq": last_seq,
             "output": lines.iter().map(|l| format!("[{}] {}", l.stream, l.text)).collect::<Vec<_>>().join("\n")
         }))
+    }
+
+
+    pub async fn list_jobs(&self) -> Value {
+        let handles: Vec<Arc<JobHandle>> = self.jobs.read().await.values().cloned().collect();
+        let mut items = Vec::with_capacity(handles.len());
+        for h in handles {
+            let inner = h.inner.lock().await;
+            items.push(json!({
+                "job_id": inner.id,
+                "command": inner.command,
+                "status": inner.status,
+                "exit_code": inner.exit_code,
+                "log_lines": inner.logs.len(),
+            }));
+        }
+        json!(items)
     }
 
     pub async fn kill(&self, job_id: &str) -> Result<Value> {

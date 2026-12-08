@@ -1,0 +1,229 @@
+import React, { useEffect, useState } from 'react';
+import { ApprovalPolicyView } from './components/ApprovalPolicyView';
+import { DiffViewer } from './components/DiffViewer';
+import { TopologyView } from './components/TopologyView';
+import type { ConsoleEvent, JobInfo, PendingApproval } from './types';
+
+type Tab = 'stream' | 'topology' | 'diff' | 'approvals';
+
+export const App: React.FC = () => {
+  const [tab, setTab] = useState<Tab>('stream');
+  const [connected, setConnected] = useState(false);
+  const [events, setEvents] = useState<ConsoleEvent[]>([]);
+  const [filter, setFilter] = useState<string>('all');
+  const [pending, setPending] = useState<PendingApproval[]>([]);
+  const [jobs, setJobs] = useState<JobInfo[]>([]);
+
+  const refreshPending = async () => {
+    try {
+      const res = await fetch('/api/approvals').then((r) => r.json());
+      if (Array.isArray(res.pending)) setPending(res.pending);
+    } catch {
+      // ignore
+    }
+  };
+
+  const refreshJobs = async () => {
+    try {
+      const res = await fetch('/api/jobs').then((r) => r.json());
+      if (Array.isArray(res)) setJobs(res);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    refreshPending();
+    refreshJobs();
+
+    const es = new EventSource('/api/events');
+    es.onopen = () => setConnected(true);
+    es.onerror = () => setConnected(false);
+    es.addEventListener('console', (e: MessageEvent) => {
+      try {
+        const d: ConsoleEvent = JSON.parse(e.data);
+        d.ts = new Date().toLocaleTimeString();
+        setEvents((prev) => [d, ...prev].slice(0, 300));
+        if (d.type === 'approval_requested') {
+          refreshPending();
+        }
+        if (d.type === 'job_log' || d.type === 'tool_finished') {
+          refreshJobs();
+        }
+      } catch {
+        // ignore malformed event
+      }
+    });
+
+    return () => es.close();
+  }, []);
+
+  const handleDecide = async (
+    id: string,
+    decision: 'approved_once' | 'approved_session' | 'rejected'
+  ) => {
+    await fetch(`/api/approvals/${id}/decide`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision }),
+    });
+    await refreshPending();
+  };
+
+  const handleKillJob = async (jobId: string) => {
+    await fetch(`/api/jobs/${jobId}/kill`, { method: 'POST' });
+    await refreshJobs();
+  };
+
+  const filteredEvents = events.filter((ev) => {
+    if (filter === 'all') return true;
+    if (filter === 'tools') return ev.type === 'tool_started' || ev.type === 'tool_finished';
+    if (filter === 'approvals') return ev.type === 'approval_requested';
+    if (filter === 'jobs') return ev.type === 'job_log';
+    return true;
+  });
+
+  const runningJobs = jobs.filter((j) => j.status === 'running');
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-dot" />
+          <strong>ForgeDock</strong>
+          <span className="brand-sub">Runtime Console v0.2</span>
+        </div>
+
+        <nav className="nav-tabs">
+          <button
+            className={`nav-tab ${tab === 'stream' ? 'active' : ''}`}
+            onClick={() => setTab('stream')}
+          >
+            Live Stream ({events.length})
+          </button>
+          <button
+            className={`nav-tab ${tab === 'topology' ? 'active' : ''}`}
+            onClick={() => setTab('topology')}
+          >
+            Node Topology & Ops
+          </button>
+          <button
+            className={`nav-tab ${tab === 'diff' ? 'active' : ''}`}
+            onClick={() => setTab('diff')}
+          >
+            Git Diff Workbench
+          </button>
+          <button
+            className={`nav-tab ${tab === 'approvals' ? 'active' : ''}`}
+            onClick={() => setTab('approvals')}
+          >
+            Approvals & Policy
+            {pending.length > 0 && <span className="pill-alert">{pending.length}</span>}
+          </button>
+        </nav>
+
+        <div className="conn-status">
+          <span className={`status-dot ${connected ? 'online' : 'offline'}`} />
+          <span>{connected ? 'Live (SSE)' : 'Reconnecting...'}</span>
+        </div>
+      </header>
+
+      {runningJobs.length > 0 && (
+        <div className="jobs-banner">
+          <span>Active Background Jobs:</span>
+          {runningJobs.map((j) => (
+            <span key={j.job_id} className="job-chip">
+              <code>{j.job_id}</code> {j.command.slice(0, 40)}
+              <button className="btn-xs btn-danger" onClick={() => handleKillJob(j.job_id)}>
+                Kill
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      <main className="main-content">
+        {tab === 'stream' && (
+          <div className="panel">
+            <div className="panel-toolbar">
+              <div className="toolbar-left">
+                {(['all', 'tools', 'approvals', 'jobs'] as const).map((f) => (
+                  <button
+                    key={f}
+                    className={`btn ${filter === f ? 'btn-primary' : ''}`}
+                    onClick={() => setFilter(f)}
+                  >
+                    {f.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+              <button className="btn" onClick={() => setEvents([])}>
+                Clear
+              </button>
+            </div>
+
+            {filteredEvents.length === 0 ? (
+              <div className="empty-box">
+                Waiting for MCP tool calls, job logs, or approval requests...
+              </div>
+            ) : (
+              <div className="event-feed">
+                {filteredEvents.map((ev, idx) => (
+                  <div key={idx} className={`event-row event-${ev.type}`}>
+                    <div className="event-meta">
+                      <span className="event-time">[{ev.ts}]</span>
+                      <span className="event-type">{ev.type.toUpperCase()}</span>
+                      {ev.node_id && <span className="badge">{ev.node_id}</span>}
+                      {ev.risk && <span className="badge">{ev.risk}</span>}
+                      {ev.tool && <strong>{ev.tool}</strong>}
+                      {ev.duration_ms !== undefined && (
+                        <span className="muted">{ev.duration_ms}ms</span>
+                      )}
+                    </div>
+                    {ev.summary && <div className="event-body">{ev.summary}</div>}
+                    {ev.text && (
+                      <div className="event-body">
+                        [{ev.stream}] {ev.text}
+                      </div>
+                    )}
+                    {ev.type === 'approval_requested' && ev.approval_id && (
+                      <div className="approval-inline">
+                        <div className="event-body">{ev.args_summary}</div>
+                        <div className="approval-actions">
+                          <button
+                            className="btn btn-success"
+                            onClick={() => handleDecide(ev.approval_id!, 'approved_once')}
+                          >
+                            批准一次
+                          </button>
+                          <button
+                            className="btn btn-primary"
+                            onClick={() => handleDecide(ev.approval_id!, 'approved_session')}
+                          >
+                            本会话放行
+                          </button>
+                          <button
+                            className="btn btn-danger"
+                            onClick={() => handleDecide(ev.approval_id!, 'rejected')}
+                          >
+                            拒绝
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'topology' && <TopologyView />}
+        {tab === 'diff' && <DiffViewer />}
+        {tab === 'approvals' && (
+          <ApprovalPolicyView pendingApprovals={pending} onDecide={handleDecide} />
+        )}
+      </main>
+    </div>
+  );
+};

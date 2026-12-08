@@ -184,6 +184,56 @@ pub fn core_tool_schemas() -> Vec<Value> {
                 },
                 "required": ["url"]
             }
+        }),
+        json!({
+            "name": "ops_sys_info",
+            "description": "Collect host CPU, memory, disk usage, load average, uptime, and top processes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string", "description": "Target node id (default: local)" },
+                    "top_processes": { "type": "integer", "default": 5, "maximum": 20 }
+                }
+            }
+        }),
+        json!({
+            "name": "ops_docker_ps",
+            "description": "List Docker containers on the target node.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string", "description": "Target node id (default: local)" },
+                    "all": { "type": "boolean", "default": false, "description": "Include stopped containers" }
+                }
+            }
+        }),
+        json!({
+            "name": "ops_docker_logs",
+            "description": "Fetch recent stdout/stderr logs from a Docker container.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string" },
+                    "container": { "type": "string", "description": "Container name or ID" },
+                    "tail": { "type": "integer", "default": 100, "maximum": 1000 },
+                    "timestamps": { "type": "boolean", "default": false }
+                },
+                "required": ["container"]
+            }
+        }),
+        json!({
+            "name": "ops_docker_action",
+            "description": "Start, stop, restart, or remove a Docker container (stop/remove require L2 approval).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string" },
+                    "container": { "type": "string" },
+                    "action": { "type": "string", "enum": ["start", "stop", "restart", "remove"] },
+                    "force": { "type": "boolean", "default": false }
+                },
+                "required": ["container", "action"]
+            }
         })
     ]
 }
