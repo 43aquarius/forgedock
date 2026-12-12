@@ -79,7 +79,11 @@ pub async fn run_node_loop(cfg: RunnerConfig) -> Result<()> {
 async fn execute_local_tool(root: &PathBuf, jobs: &JobManager, tool: &str, args: &Value) -> Result<String> {
     match tool {
         "fs_read" => fd_tools_dev::exec_fs_read(root, args).await,
+        "fs_write" => fd_tools_dev::exec_fs_write(root, args).await,
         "fs_patch" => fd_tools_dev::exec_fs_patch(root, args).await,
+        "fs_delete" => fd_tools_dev::exec_fs_delete(root, args).await,
+        "fs_glob" => fd_tools_dev::exec_fs_glob(root, args).await,
+        "fs_grep" => fd_tools_dev::exec_fs_grep(root, args).await,
         "git_status_diff" => fd_tools_dev::exec_git_status_diff(root, args).await,
         "shell_exec" => {
             let cmd = args["command"].as_str().unwrap_or("");
@@ -103,6 +107,12 @@ async fn execute_local_tool(root: &PathBuf, jobs: &JobManager, tool: &str, args:
         "ops_docker_ps" => fd_tools_ops::exec_ops_docker_ps(args).await,
         "ops_docker_logs" => fd_tools_ops::exec_ops_docker_logs(args).await,
         "ops_docker_action" => fd_tools_ops::exec_ops_docker_action(args).await,
+        "pc_screenshot" => fd_tools_ops::exec_pc_screenshot(root, args).await,
+        "pc_clipboard" => fd_tools_ops::exec_pc_clipboard(args).await,
+        "pc_open" => fd_tools_ops::exec_pc_open(args).await,
+        "pc_notify" => fd_tools_ops::exec_pc_notify(args).await,
+        "pc_window_list" => fd_tools_ops::exec_pc_window_list().await,
+        "pc_process_kill" => fd_tools_ops::exec_pc_process_kill(args).await,
         _ => anyhow::bail!("Unsupported tool on node: {}", tool),
     }
 }

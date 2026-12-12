@@ -51,6 +51,8 @@ impl PolicyEngine {
     pub fn evaluate(&self, tool: &str, args: &Value) -> RiskLevel {
         match tool {
             "fs_read"
+            | "fs_glob"
+            | "fs_grep"
             | "git_status_diff"
             | "job_poll"
             | "artifact_read"
@@ -59,8 +61,22 @@ impl PolicyEngine {
             | "skill_load"
             | "ops_sys_info"
             | "ops_docker_ps"
-            | "ops_docker_logs" => RiskLevel::L0,
-            "fs_patch" | "job_kill" | "browser_navigate_snapshot" => RiskLevel::L1,
+            | "ops_docker_logs"
+            | "pc_screenshot"
+            | "pc_window_list" => RiskLevel::L0,
+            "pc_clipboard" => {
+                match args.get("action").and_then(|v| v.as_str()).unwrap_or("read") {
+                    "read" => RiskLevel::L0,
+                    _ => RiskLevel::L1,
+                }
+            }
+            "fs_write"
+            | "fs_patch"
+            | "job_kill"
+            | "browser_navigate_snapshot"
+            | "pc_open"
+            | "pc_notify" => RiskLevel::L1,
+            "fs_delete" | "pc_process_kill" => RiskLevel::L2,
             "ops_docker_action" => {
                 match args.get("action").and_then(|v| v.as_str()).unwrap_or("") {
                     "start" | "restart" => RiskLevel::L1,
@@ -83,17 +99,22 @@ impl PolicyEngine {
     pub fn rules_summary(&self) -> Value {
         json!({
             "l0_auto_allow": [
-                "fs_read", "git_status_diff", "job_poll", "artifact_read",
-                "cluster_list_nodes", "skill_list", "skill_load",
-                "ops_sys_info", "ops_docker_ps", "ops_docker_logs"
+                "fs_read", "fs_glob", "fs_grep", "git_status_diff", "job_poll",
+                "artifact_read", "cluster_list_nodes", "skill_list", "skill_load",
+                "ops_sys_info", "ops_docker_ps", "ops_docker_logs",
+                "pc_screenshot", "pc_window_list", "pc_clipboard (read)"
             ],
             "l1_audited": [
-                "fs_patch", "job_kill", "browser_navigate_snapshot",
+                "fs_write", "fs_patch", "job_kill", "browser_navigate_snapshot",
+                "pc_clipboard (write)", "pc_open", "pc_notify",
                 "shell_exec (safe commands)", "ops_docker_action (start/restart)",
                 "mcp__* (upstream tools)"
             ],
             "l2_hitl_approval": {
-                "tools": ["ops_docker_action (stop/remove)", "unknown tools"],
+                "tools": [
+                    "fs_delete", "pc_process_kill",
+                    "ops_docker_action (stop/remove)", "unknown tools"
+                ],
                 "shell_regex_patterns": self.l2_patterns.iter().map(|r| r.as_str()).collect::<Vec<_>>()
             }
         })
@@ -105,21 +126,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn policy_evaluates_ops_and_shell_risks() {
+    fn policy_evaluates_dev_ops_pc_and_shell_risks() {
         let engine = PolicyEngine::default();
+        assert_eq!(engine.evaluate("fs_glob", &json!({})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("fs_grep", &json!({})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("fs_write", &json!({})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("fs_delete", &json!({})), RiskLevel::L2);
+        assert_eq!(engine.evaluate("pc_screenshot", &json!({})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("pc_clipboard", &json!({"action": "read"})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("pc_clipboard", &json!({"action": "write"})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("pc_process_kill", &json!({"pid": 123})), RiskLevel::L2);
         assert_eq!(engine.evaluate("ops_sys_info", &json!({})), RiskLevel::L0);
-        assert_eq!(engine.evaluate("ops_docker_ps", &json!({})), RiskLevel::L0);
-        assert_eq!(
-            engine.evaluate("ops_docker_action", &json!({"action": "restart"})),
-            RiskLevel::L1
-        );
-        assert_eq!(
-            engine.evaluate("ops_docker_action", &json!({"action": "remove"})),
-            RiskLevel::L2
-        );
-        assert_eq!(
-            engine.evaluate("shell_exec", &json!({"command": "rm -rf /tmp/foo"})),
-            RiskLevel::L2
-        );
+        assert_eq!(engine.evaluate("ops_docker_action", &json!({"action": "restart"})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("ops_docker_action", &json!({"action": "remove"})), RiskLevel::L2);
+        assert_eq!(engine.evaluate("shell_exec", &json!({"command": "rm -rf /tmp/foo"})), RiskLevel::L2);
     }
 }

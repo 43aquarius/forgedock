@@ -98,7 +98,7 @@ ForgeDock (运行在你的电脑上)
 看到如下日志即启动成功：
 
 ```text
-INFO forgedock: ForgeDock v0.1.2 listening on http://127.0.0.1:8765 (MCP: /mcp or /mcp/<token>, Console: /)
+INFO forgedock: ForgeDock v0.1.4 listening on http://127.0.0.1:8765 (MCP: /mcp or /mcp/<token>, Console: /)
 ```
 
 > 也可以通过环境变量 `FORGEDOCK_TOKEN` 传递密钥，避免在命令行明文输入。
@@ -173,7 +173,7 @@ tailscale funnel 8765
      https://<你的公网域名>/mcp/<你的密钥>
      ```
    - **Authentication**：选择 **`No authentication`**（因为密钥已在 URL 路径中安全校验，无需再配置 OAuth）。
-3. 勾选风险确认框 → 点击 **Create as a plugin**，等待扫描出 15 个内置工具后点击安装。
+3. 勾选风险确认框 → 点击 **Create as a plugin**，等待扫描出 25 个内置工具后点击安装。
 4. 新建对话，在输入框键入 `@ForgeDock` 即可直接指挥它操作你的电脑。
 
 #### 2. Gemini 网页版（`gemini.google.com`）
@@ -300,16 +300,26 @@ AI 会先通过 `skill_list` 低成本浏览所有 Skill 的名称与简介，�
 
 ---
 
-## 五、内置 15 个 MCP 工具一览
+## 五、内置 25 个 MCP 工具一览
 
 | 分类 | 工具名 | 说明 | 支持跨机 `node` | 默认风险等级 |
-| :--- | :--- | :--- | :---: | :---: |
+| :--- | :--- | :--- | :---: | :--- |
 | **开发工程** | `fs_read` | 按行读取 Workspace 内文件 | 是 | L0 |
+| | `fs_write` | 新建或覆写 Workspace 内文件（自动建父目录） | 是 | L1 |
 | | `fs_patch` | 精确 Search-and-Replace 局部替换 | 是 | L1 |
+| | `fs_delete` | 删除 Workspace 内文件或目录 | 是 | **L2** |
+| | `fs_glob` | 按通配符快速查找工作区文件（自动忽略 `.git`/`node_modules`/`target`） | 是 | L0 |
+| | `fs_grep` | 正则全仓搜代码（返回紧凑 `path:line:content`） | 是 | L0 |
 | | `git_status_diff` | 查看 Git 状态与 Unified Diff（支持 `staged`） | 是 | L0 |
 | | `shell_exec` | 执行命令（超时自动转后台并返回 `job_id`） | 是 | L1 / **L2**（命中高危正则） |
 | | `job_poll` | 增量拉取后台任务状态与日志 | 是 | L0 |
 | | `job_kill` | 强制终止后台任务并清理整棵进程树 | 是 | L1 |
+| **电脑控制** | `pc_screenshot` | 截取当前桌面屏幕保存为 PNG（可选返回 base64） | 是 | L0 |
+| | `pc_clipboard` | 读取（L0）或写入（L1）系统剪贴板 | 是 | L0 / L1 |
+| | `pc_open` | 调用系统默认程序打开网页 URL、文件、目录或应用 | 是 | L1 |
+| | `pc_notify` | 在目标电脑弹出原生桌面系统通知 | 是 | L1 |
+| | `pc_window_list` | 列出当前打开的桌面应用窗口（PID、进程名、标题） | 是 | L0 |
+| | `pc_process_kill` | 按 PID 结束运行中的系统进程 | 是 | **L2** |
 | **运维监控** | `ops_sys_info` | 采集 CPU、内存、磁盘、负载与 Top 进程 | 是 | L0 |
 | | `ops_docker_ps` | 列出运行中或全部 Docker 容器 | 是 | L0 |
 | | `ops_docker_logs` | 拉取指定容器最新日志 | 是 | L0 |

@@ -234,6 +234,133 @@ pub fn core_tool_schemas() -> Vec<Value> {
                 },
                 "required": ["container", "action"]
             }
+        }),
+        json!({
+            "name": "fs_write",
+            "description": "Create or overwrite a file inside the workspace (auto-creates parent directories).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string", "description": "Target node id (default: local)" },
+                    "path": { "type": "string", "description": "Relative path inside workspace" },
+                    "content": { "type": "string", "description": "Full text content to write" },
+                    "create_dirs": { "type": "boolean", "default": true }
+                },
+                "required": ["path", "content"]
+            }
+        }),
+        json!({
+            "name": "fs_delete",
+            "description": "Delete a file or directory inside the workspace (requires L2 human approval).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string" },
+                    "path": { "type": "string", "description": "Relative path inside workspace" },
+                    "recursive": { "type": "boolean", "default": false }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "fs_glob",
+            "description": "Find files matching a glob pattern inside the workspace (ignores .git, node_modules, target).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string" },
+                    "pattern": { "type": "string", "default": "**/*", "description": "Glob pattern e.g. '**/*.rs' or 'src/**/*.ts'" },
+                    "path": { "type": "string", "description": "Optional relative subdirectory" },
+                    "limit": { "type": "integer", "default": 200, "maximum": 1000 }
+                }
+            }
+        }),
+        json!({
+            "name": "fs_grep",
+            "description": "Search workspace text files using a regular expression and return compact path:line:content matches.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string" },
+                    "pattern": { "type": "string", "description": "Regular expression pattern" },
+                    "glob": { "type": "string", "description": "Optional file glob filter e.g. '**/*.rs'" },
+                    "path": { "type": "string", "description": "Optional relative subdirectory" },
+                    "case_insensitive": { "type": "boolean", "default": false },
+                    "max_results": { "type": "integer", "default": 100, "maximum": 500 }
+                },
+                "required": ["pattern"]
+            }
+        }),
+        json!({
+            "name": "pc_screenshot",
+            "description": "Capture the desktop screen to a PNG under .forgedock/screenshots/ (optionally return base64).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string" },
+                    "return_base64": { "type": "boolean", "default": false }
+                }
+            }
+        }),
+        json!({
+            "name": "pc_clipboard",
+            "description": "Read from or write text to the OS system clipboard.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string" },
+                    "action": { "type": "string", "enum": ["read", "write"], "default": "read" },
+                    "text": { "type": "string", "description": "Text to copy when action is 'write'" }
+                }
+            }
+        }),
+        json!({
+            "name": "pc_open",
+            "description": "Open a URL, local file, folder, or application with the OS default handler.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string" },
+                    "target": { "type": "string", "description": "URL, file path, folder path, or app name" }
+                },
+                "required": ["target"]
+            }
+        }),
+        json!({
+            "name": "pc_notify",
+            "description": "Display a native desktop notification toast on the target computer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string" },
+                    "title": { "type": "string", "default": "ForgeDock" },
+                    "message": { "type": "string" }
+                },
+                "required": ["message"]
+            }
+        }),
+        json!({
+            "name": "pc_window_list",
+            "description": "List currently open desktop application windows (PID, process name, window title).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "pc_process_kill",
+            "description": "Terminate a running OS process by PID (requires L2 human approval).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string" },
+                    "pid": { "type": "integer", "description": "Process ID to terminate" },
+                    "force": { "type": "boolean", "default": false }
+                },
+                "required": ["pid"]
+            }
         })
     ]
 }

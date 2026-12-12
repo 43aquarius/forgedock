@@ -291,7 +291,17 @@ async fn dispatch_tool(
                 | "ops_sys_info"
                 | "ops_docker_ps"
                 | "ops_docker_logs"
+                | "fs_write"
+                | "fs_delete"
+                | "fs_glob"
+                | "fs_grep"
                 | "ops_docker_action"
+                | "pc_screenshot"
+                | "pc_clipboard"
+                | "pc_open"
+                | "pc_notify"
+                | "pc_window_list"
+                | "pc_process_kill"
         ) {
         state
             .nodes
@@ -307,7 +317,11 @@ async fn dispatch_tool(
     } else {
         match tool_name {
             "fs_read" => fd_tools_dev::exec_fs_read(&state.workspace_root, &args).await,
+            "fs_write" => fd_tools_dev::exec_fs_write(&state.workspace_root, &args).await,
             "fs_patch" => fd_tools_dev::exec_fs_patch(&state.workspace_root, &args).await,
+            "fs_delete" => fd_tools_dev::exec_fs_delete(&state.workspace_root, &args).await,
+            "fs_glob" => fd_tools_dev::exec_fs_glob(&state.workspace_root, &args).await,
+            "fs_grep" => fd_tools_dev::exec_fs_grep(&state.workspace_root, &args).await,
             "git_status_diff" => fd_tools_dev::exec_git_status_diff(&state.workspace_root, &args).await,
             "shell_exec" => {
                 let cmd = args["command"].as_str().unwrap_or("");
@@ -355,6 +369,12 @@ async fn dispatch_tool(
             "ops_docker_ps" => fd_tools_ops::exec_ops_docker_ps(&args).await,
             "ops_docker_logs" => fd_tools_ops::exec_ops_docker_logs(&args).await,
             "ops_docker_action" => fd_tools_ops::exec_ops_docker_action(&args).await,
+            "pc_screenshot" => fd_tools_ops::exec_pc_screenshot(&state.workspace_root, &args).await,
+            "pc_clipboard" => fd_tools_ops::exec_pc_clipboard(&args).await,
+            "pc_open" => fd_tools_ops::exec_pc_open(&args).await,
+            "pc_notify" => fd_tools_ops::exec_pc_notify(&args).await,
+            "pc_window_list" => fd_tools_ops::exec_pc_window_list().await,
+            "pc_process_kill" => fd_tools_ops::exec_pc_process_kill(&args).await,
             _ => Err(anyhow::anyhow!("Unknown tool: {}", tool_name)),
         }
     };
