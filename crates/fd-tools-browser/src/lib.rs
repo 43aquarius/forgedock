@@ -39,9 +39,9 @@ fn cdp_launch_hint(debug_port: u16, profile_dir: &Path) -> String {
     #[cfg(target_os = "windows")]
     {
         format!(
-            "No browser is listening on CDP port {port}. Either pass `auto_launch: true`, or start Edge/Chrome with remote debugging:\n\
-             - Edge:   & \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --remote-debugging-port={port} --user-data-dir=\"{prof}\"\n\
-             - Chrome: & \"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --remote-debugging-port={port} --user-data-dir=\"{prof}\"",
+            "No browser is listening on CDP port {port}. Either pass `auto_launch: true`, or start an isolated Edge/Chrome debug instance:\n\
+             - Edge:   & \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --remote-debugging-port={port} --remote-allow-origins=* --user-data-dir=\"{prof}\"\n\
+             - Chrome: & \"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --remote-debugging-port={port} --remote-allow-origins=* --user-data-dir=\"{prof}\"",
             port = debug_port,
             prof = profile_dir.display()
         )
@@ -49,8 +49,8 @@ fn cdp_launch_hint(debug_port: u16, profile_dir: &Path) -> String {
     #[cfg(target_os = "macos")]
     {
         format!(
-            "No browser is listening on CDP port {port}. Either pass `auto_launch: true`, or start Chrome/Edge:\n\
-             - Chrome: \"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" --remote-debugging-port={port} --user-data-dir=\"{prof}\"",
+            "No browser is listening on CDP port {port}. Either pass `auto_launch: true`, or start an isolated Chrome/Edge debug instance:\n\
+             - Chrome: \"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" --remote-debugging-port={port} --remote-allow-origins=* --user-data-dir=\"{prof}\"",
             port = debug_port,
             prof = profile_dir.display()
         )
@@ -58,8 +58,8 @@ fn cdp_launch_hint(debug_port: u16, profile_dir: &Path) -> String {
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         format!(
-            "No browser is listening on CDP port {port}. Either pass `auto_launch: true`, or start Chromium/Chrome:\n\
-             - google-chrome --remote-debugging-port={port} --user-data-dir=\"{prof}\"",
+            "No browser is listening on CDP port {port}. Either pass `auto_launch: true`, or start an isolated Chromium/Chrome debug instance:\n\
+             - google-chrome --remote-debugging-port={port} --remote-allow-origins=* --user-data-dir=\"{prof}\"",
             port = debug_port,
             prof = profile_dir.display()
         )
@@ -111,9 +111,11 @@ async fn launch_browser_for_cdp(debug_port: u16, profile_dir: &Path) -> Result<(
     let mut cmd = std::process::Command::new(&bin);
     cmd.args([
         &format!("--remote-debugging-port={}", debug_port),
+        "--remote-allow-origins=*",
         &format!("--user-data-dir={}", profile_dir.display()),
         "--no-first-run",
         "--no-default-browser-check",
+        "--new-window",
         "about:blank",
     ])
     .stdin(Stdio::null())
@@ -123,7 +125,7 @@ async fn launch_browser_for_cdp(debug_port: u16, profile_dir: &Path) -> Result<(
     cmd.spawn()
         .with_context(|| format!("Failed to launch browser at {}", bin.display()))?;
 
-    for _ in 0..20 {
+    for _ in 0..24 {
         tokio::time::sleep(Duration::from_millis(250)).await;
         if list_tabs(debug_port).await.is_ok() {
             return Ok(());
@@ -131,7 +133,7 @@ async fn launch_browser_for_cdp(debug_port: u16, profile_dir: &Path) -> Result<(
     }
 
     bail!(
-        "Launched '{}' on port {}, but CDP endpoint did not become ready within 5s (profile: {}).",
+        "Launched '{}' on port {}, but CDP endpoint did not become ready within 6s (isolated profile: {}). If an existing browser instance intercepted the launch, try a different `debug_port` (e.g. 9223).",
         bin.display(),
         debug_port,
         profile_dir.display()
@@ -164,9 +166,33 @@ pub async fn list_tabs(debug_port: u16) -> Result<Vec<CdpTarget>> {
 }
 
 async fn cdp_call(ws_url: &str, method: &str, params: Value) -> Result<Value> {
-    let (mut ws, _) = connect_async(ws_url)
-        .await
-        .with_context(|| format!("CDP_WS_HANDSHAKE_FAILED: could not connect to {}", ws_url))?;
+    let ws_res = tokio::time::timeout(Duration::from_secs(5), connect_async(ws_url)).await;
+    let (mut ws, _) = match ws_res {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) => {
+            let detail = e.to_string();
+            let hint = if detail.contains("403") || detail.to_lowercase().contains("forbidden") {
+                "Browser rejected WebSocket Origin (HTTP 403). Restart the debug browser with `--remote-allow-origins=*` and an isolated `--user-data-dir`."
+            } else if detail.to_lowercase().contains("refused") {
+                "WebSocket connection was refused; the tab or browser process may have closed."
+            } else {
+                "Verify the port is owned by a Chromium/Edge CDP instance started with `--remote-allow-origins=*` and an isolated `--user-data-dir`."
+            };
+            bail!(
+                "CDP_WS_HANDSHAKE_FAILED: could not open WebSocket '{}' — {} | Hint: {}",
+                ws_url,
+                detail,
+                hint
+            );
+        }
+        Err(_) => {
+            bail!(
+                "CDP_WS_HANDSHAKE_FAILED: WebSocket handshake to '{}' timed out after 5s (port may be hung or occupied by a non-CDP process).",
+                ws_url
+            );
+        }
+    };
+
     let req = json!({ "id": 1, "method": method, "params": params });
     ws.send(Message::Text(req.to_string().into())).await?;
 
@@ -206,9 +232,9 @@ pub async fn browser_navigate_and_snapshot_with_opts(
     opts: BrowserOptions,
     target_url: &str,
 ) -> Result<Value> {
-    let profile_dir = opts
-        .profile_dir
-        .unwrap_or_else(|| PathBuf::from(".forgedock-browser-profile"));
+    let profile_dir = opts.profile_dir.unwrap_or_else(|| {
+        PathBuf::from(format!(".forgedock-browser-profile-{}", opts.debug_port))
+    });
 
     let tabs = match list_tabs(opts.debug_port).await {
         Ok(t) => t,

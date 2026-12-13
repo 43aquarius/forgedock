@@ -63,6 +63,7 @@ pub fn build_router(state: HubState) -> Router {
                         "status": "ok",
                         "version": env!("CARGO_PKG_VERSION"),
                         "flavor": flavor,
+                        "pid": std::process::id(),
                         "exe_path": exe,
                         "workspace": ws
                     }))
@@ -389,7 +390,7 @@ async fn dispatch_tool(
                 let auto_launch = args.get("auto_launch").and_then(|v| v.as_bool()).unwrap_or(false);
                 let profile_dir = match args.get("profile_dir").and_then(|v| v.as_str()) {
                     Some(rel) => resolve_safe_path(&state.workspace_root, rel).ok(),
-                    None => Some(state.workspace_root.join(".forgedock-browser-profile")),
+                    None => Some(state.workspace_root.join(format!(".forgedock-browser-profile-{}", port))),
                 };
                 fd_tools_browser::browser_navigate_and_snapshot_with_opts(
                     fd_tools_browser::BrowserOptions {
@@ -431,17 +432,18 @@ async fn dispatch_tool(
             JsonRpcResponse::ok(id, json!({ "content": [{ "type": "text", "text": text }] }))
         }
         Err(e) => {
+            let err_text = format!("{:#}", e);
             let _ = state.event_tx.send(ConsoleEvent::ToolFinished {
                 event_id,
                 session_id: session_id.to_string(),
                 tool: tool_name.to_string(),
                 ok: false,
                 duration_ms,
-                summary: e.to_string(),
+                summary: err_text.chars().take(200).collect(),
             });
             JsonRpcResponse::ok(
                 id,
-                json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+                json!({ "isError": true, "content": [{ "type": "text", "text": err_text }] }),
             )
         }
     }

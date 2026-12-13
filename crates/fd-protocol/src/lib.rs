@@ -91,7 +91,7 @@ pub fn core_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "shell_exec",
-            "description": "Execute a shell command in workspace. Waits up to timeout_sec; if still running, returns a background job_id.",
+            "description": "Execute a shell command in workspace (PowerShell on Windows, sh on Unix). Waits up to timeout_sec (default 8s, max 20s); if still running, returns a background job_id. Note: on Windows use PowerShell quoting and prefer pc_open over `start` for launching apps/URLs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -52,6 +52,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                     "properties": {
                         "node": { "type": "string" },
                         "ref_id": { "type": "string", "description": "Element ref e.g. '@s8f3k2p9:e8'" },
+                        "headed": { "type": "boolean", "default": false, "description": "Bring window to foreground before clicking if background click is unsupported" },
                         "timeout_ms": { "type": "integer" }
                     },
                     "required": ["ref_id"]
@@ -66,6 +67,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "node": { "type": "string" },
                         "ref_id": { "type": "string" },
                         "text": { "type": "string" },
+                        "headed": { "type": "boolean", "default": false, "description": "Bring window to foreground before typing" },
                         "timeout_ms": { "type": "integer" }
                     },
                     "required": ["ref_id", "text"]
@@ -73,7 +75,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
             }),
             json!({
                 "name": "desktop_press",
-                "description": "Press a keyboard key or shortcut combo (e.g. 'Enter', 'Ctrl+S', 'Cmd+C') in a target desktop app.",
+                "description": "Press a keyboard key or shortcut combo (e.g. 'Enter', 'Ctrl+S', 'Cmd+C') in a target desktop app/window. Pass headed=true with window_id/app to activate and focus the target window before sending keys.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -81,6 +83,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "combo": { "type": "string" },
                         "app": { "type": "string" },
                         "window_id": { "type": "string" },
+                        "headed": { "type": "boolean", "default": false, "description": "Activate and focus the target window before sending the key combo" },
                         "force": { "type": "boolean", "default": false }
                     },
                     "required": ["combo"]
@@ -177,6 +180,18 @@ pub async fn exec_desktop_tool(tool: &str, args: &Value) -> Result<String> {
 }
 
 #[cfg(feature = "embedded")]
+fn describe_focused_window(adapter: &dyn agent_desktop_core::adapter::PlatformAdapter) -> String {
+    let Ok(deadline) = agent_desktop_core::Deadline::standard() else {
+        return "unknown".to_string();
+    };
+    match adapter.focused_window(deadline) {
+        Ok(Some(w)) => format!("id='{}', app='{}', title='{}'", w.id, w.app, w.title),
+        Ok(None) => "none".to_string(),
+        Err(_) => "unavailable".to_string(),
+    }
+}
+
+#[cfg(feature = "embedded")]
 fn exec_embedded_sync(tool: &str, args: &Value) -> Result<String> {
     use agent_desktop_core::{
         adapter::PlatformAdapter,
@@ -206,7 +221,8 @@ fn exec_embedded_sync(tool: &str, args: &Value) -> Result<String> {
     #[cfg(target_os = "linux")]
     let adapter = agent_desktop_linux::LinuxAdapter::new();
 
-    let ctx = CommandContext::default();
+    let headed = args.get("headed").and_then(|v| v.as_bool()).unwrap_or(false);
+    let ctx = CommandContext::default().with_headed(headed);
     let adapter_ref: &dyn PlatformAdapter = &adapter;
 
     let res = match tool {
@@ -293,6 +309,25 @@ fn exec_embedded_sync(tool: &str, args: &Value) -> Result<String> {
     match res {
         Ok(val) => Ok(serde_json::to_string_pretty(&val)?),
         Err(err) => {
+            if tool == "desktop_press" {
+                let focused = describe_focused_window(adapter_ref);
+                let has_target = args.get("window_id").is_some() || args.get("app").is_some();
+                let extra_hint = if !has_target && !headed {
+                    "Policy blocks untargeted key presses in headless mode. Pass 'window_id' or 'app' (and optionally 'headed: true' to activate and focus the window)."
+                } else if !headed {
+                    "Target window may not hold keyboard focus in background mode. Retry with 'headed: true' alongside 'window_id'/'app' to bring it to foreground and focus before pressing."
+                } else {
+                    err.suggestion().unwrap_or("Check that the target window is visible and accepts keyboard input.")
+                };
+                bail!(
+                    "[{}] {} | Current focused window: ({}) | Hint: {}",
+                    err.code(),
+                    err,
+                    focused,
+                    extra_hint
+                );
+            }
+
             if let Some(suggestion) = err.suggestion() {
                 bail!("[{}] {} (Hint: {})", err.code(), err, suggestion);
             } else {

@@ -1,7 +1,7 @@
 pub mod pc;
 pub use pc::*;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use bollard::{
     container::{
         ListContainersOptions, LogsOptions, RemoveContainerOptions, RestartContainerOptions,
@@ -125,9 +125,36 @@ pub fn collect_sys_info(top_n: usize) -> Value {
     })
 }
 
+fn format_docker_error(op: &str, err: bollard::errors::Error) -> anyhow::Error {
+    let raw = err.to_string();
+    let lower = raw.to_lowercase();
+    if lower.contains("no such file")
+        || lower.contains("cannot find the file")
+        || lower.contains("os error 2")
+        || lower.contains("connection refused")
+        || lower.contains("pipe")
+        || lower.contains("connect error")
+        || lower.contains("error trying to connect")
+    {
+        anyhow!(
+            "[DOCKER_NOT_RUNNING] Failed to {}: local Docker daemon/pipe is not reachable ({}). Start Docker Desktop (Windows/macOS) or run `sudo systemctl start docker` (Linux).",
+            op,
+            raw
+        )
+    } else if lower.contains("permission denied") || lower.contains("access is denied") || lower.contains("os error 5") || lower.contains("os error 13") {
+        anyhow!(
+            "[DOCKER_PERMISSION_DENIED] Failed to {}: insufficient permissions to access Docker socket/pipe ({}). Add your user to the `docker` group or run with appropriate privileges.",
+            op,
+            raw
+        )
+    } else {
+        anyhow!("[DOCKER_ERROR] Failed to {}: {}", op, raw)
+    }
+}
+
 fn connect_docker() -> Result<Docker> {
     Docker::connect_with_local_defaults()
-        .context("Unable to connect to local Docker daemon (is Docker running?)")
+        .map_err(|e| format_docker_error("initialize Docker client", e))
 }
 
 /// List Docker containers (running or all).
@@ -140,7 +167,7 @@ pub async fn exec_ops_docker_ps(args: &Value) -> Result<String> {
             ..Default::default()
         }))
         .await
-        .context("Failed to list Docker containers")?;
+        .map_err(|e| format_docker_error("list Docker containers", e))?;
 
     let items: Vec<Value> = containers
         .into_iter()
@@ -206,7 +233,7 @@ pub async fn exec_ops_docker_logs(args: &Value) -> Result<String> {
 
     let mut out = String::new();
     while let Some(chunk) = stream.next().await {
-        let log = chunk.context("Error reading Docker log stream")?;
+        let log = chunk.map_err(|e| format_docker_error(&format!("read logs for '{}'", container), e))?;
         out.push_str(&log.to_string());
     }
     Ok(out)
@@ -230,19 +257,19 @@ pub async fn exec_ops_docker_action(args: &Value) -> Result<String> {
             docker
                 .start_container(container, None::<StartContainerOptions<String>>)
                 .await
-                .with_context(|| format!("Failed to start container '{container}'"))?;
+                .map_err(|e| format_docker_error(&format!("start container '{}'", container), e))?;
         }
         "stop" => {
             docker
                 .stop_container(container, Some(StopContainerOptions { t: 10 }))
                 .await
-                .with_context(|| format!("Failed to stop container '{container}'"))?;
+                .map_err(|e| format_docker_error(&format!("stop container '{}'", container), e))?;
         }
         "restart" => {
             docker
                 .restart_container(container, Some(RestartContainerOptions { t: 10 }))
                 .await
-                .with_context(|| format!("Failed to restart container '{container}'"))?;
+                .map_err(|e| format_docker_error(&format!("restart container '{}'", container), e))?;
         }
         "remove" => {
             let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -255,7 +282,7 @@ pub async fn exec_ops_docker_action(args: &Value) -> Result<String> {
                     }),
                 )
                 .await
-                .with_context(|| format!("Failed to remove container '{container}'"))?;
+                .map_err(|e| format_docker_error(&format!("remove container '{}'", container), e))?;
         }
         other => bail!(
             "Unsupported docker action '{}'. Allowed: start, stop, restart, remove",

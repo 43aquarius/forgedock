@@ -935,7 +935,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fd-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "fd-protocol",
@@ -945,7 +945,7 @@ dependencies = [
 
 [[package]]
 name = "fd-hub"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "axum",
@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "fd-mcp-proxy"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "serde",
@@ -982,7 +982,7 @@ dependencies = [
 
 [[package]]
 name = "fd-protocol"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "fd-runner"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "fd-core",
@@ -1007,7 +1007,7 @@ dependencies = [
 
 [[package]]
 name = "fd-storage"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "fd-tools-browser"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -1030,7 +1030,7 @@ dependencies = [
 
 [[package]]
 name = "fd-tools-desktop"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "agent-desktop-core",
  "agent-desktop-linux",
@@ -1043,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "fd-tools-dev"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "fd-core",
@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "fd-tools-ops"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1145,7 +1145,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "forgedock-cli"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "axum",

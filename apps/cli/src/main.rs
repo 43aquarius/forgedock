@@ -131,7 +131,8 @@ async fn main() -> Result<()> {
             println!("ForgeDock v{} [node | {}]", env!("CARGO_PKG_VERSION"), flavor);
             println!("  Node ID   : {}", id);
             println!("  Hub URL   : {}", hub);
-            println!("  Binary    : {}", exe_display);
+            println!("  PID       : {}", std::process::id());
+    println!("  Binary    : {}", exe_display);
             println!("  Workspace : {}", ws.display());
             println!("Connecting to Hub... (Press Ctrl+C to stop)");
             run_node_loop(RunnerConfig {
@@ -249,6 +250,7 @@ async fn start_hub(
     println!("  Health    : http://{}/health", listen);
     println!("  MCP URL   : http://{}/mcp  (Bearer Header)", listen);
     println!("  MCP Web   : http://{}/mcp/<YOUR_TOKEN>  (Path Auth)", listen);
+    println!("  PID       : {}", std::process::id());
     println!("  Binary    : {}", exe_display);
     println!("  Database  : {}", db_display);
     println!("  Skills    : {}", skills_display);
