@@ -6,6 +6,7 @@ members = [
     "crates/fd-storage",
     "crates/fd-tools-dev",
     "crates/fd-tools-ops",
+    "crates/fd-tools-desktop",
     "crates/fd-mcp-proxy",
     "crates/fd-tools-browser",
     "crates/fd-runner",
@@ -17,7 +18,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 license = "Apache-2.0"
 

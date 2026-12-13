@@ -2,11 +2,14 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use fd_core::PolicyEngine;
 use fd_hub::{approval::ApprovalManager, build_router, events::ConsoleEvent, mesh::NodeRegistry, HubState};
-use fd_mcp_proxy::{skills::SkillLoader, upstream::McpAggregator};
+use fd_mcp_proxy::{
+    skills::SkillLoader,
+    upstream::{load_mcp_config, McpAggregator, UpstreamServerConfig},
+};
 use fd_runner::{run_node_loop, RunnerConfig};
 use fd_storage::Storage;
 use fd_tools_dev::job::{JobManager, JobOutputLine};
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::sync::broadcast;
 use tracing_subscriber::EnvFilter;
 
@@ -32,6 +35,12 @@ enum Commands {
         token: String,
         #[arg(long, default_value = ".forgedock/skills")]
         skills_dir: PathBuf,
+        /// Optional JSON file listing upstream stdio MCP servers to mount ({"mcpServers": {...}})
+        #[arg(long)]
+        mcp_config: Option<PathBuf>,
+        /// Mount external `agent-desktop mcp` binary from PATH as an upstream MCP server
+        #[arg(long, default_value_t = false)]
+        enable_desktop: bool,
     },
     Hub {
         #[arg(long, default_value = "0.0.0.0:8765")]
@@ -40,6 +49,12 @@ enum Commands {
         token: String,
         #[arg(long, default_value = ".forgedock/skills")]
         skills_dir: PathBuf,
+        /// Optional JSON file listing upstream stdio MCP servers to mount ({"mcpServers": {...}})
+        #[arg(long)]
+        mcp_config: Option<PathBuf>,
+        /// Mount external `agent-desktop mcp` binary from PATH as an upstream MCP server
+        #[arg(long, default_value_t = false)]
+        enable_desktop: bool,
     },
     Node {
         #[arg(long)]
@@ -79,17 +94,35 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Local { workspace, listen, token, skills_dir } => {
+        Commands::Local {
+            workspace,
+            listen,
+            token,
+            skills_dir,
+            mcp_config,
+            enable_desktop,
+        } => {
             let ws = normalize_workspace(workspace)?;
-            start_hub("local", ws, listen, token, skills_dir).await?;
+            start_hub("local", ws, listen, token, skills_dir, mcp_config, enable_desktop).await?;
         }
-        Commands::Hub { listen, token, skills_dir } => {
+        Commands::Hub {
+            listen,
+            token,
+            skills_dir,
+            mcp_config,
+            enable_desktop,
+        } => {
             let ws = normalize_workspace(std::env::current_dir()?)?;
-            start_hub("hub", ws, listen, token, skills_dir).await?;
+            start_hub("hub", ws, listen, token, skills_dir, mcp_config, enable_desktop).await?;
         }
         Commands::Node { hub, id, workspace, token } => {
             let ws = normalize_workspace(workspace)?;
-            println!("ForgeDock v{} [node]", env!("CARGO_PKG_VERSION"));
+            let flavor = if fd_tools_desktop::is_embedded() {
+                "full (embedded-desktop)"
+            } else {
+                "standard"
+            };
+            println!("ForgeDock v{} [node | {}]", env!("CARGO_PKG_VERSION"), flavor);
             println!("  Node ID   : {}", id);
             println!("  Hub URL   : {}", hub);
             println!("  Workspace : {}", ws.display());
@@ -112,6 +145,8 @@ async fn start_hub(
     listen: SocketAddr,
     token: String,
     skills_dir: PathBuf,
+    mcp_config: Option<PathBuf>,
+    enable_desktop: bool,
 ) -> Result<()> {
     let storage = Storage::connect("sqlite://forgedock.db?mode=rwc")
         .await
@@ -131,6 +166,42 @@ async fn start_hub(
         }
     });
 
+    let mcp_proxy = McpAggregator::default();
+
+    if let Some(cfg_path) = mcp_config {
+        let servers = load_mcp_config(&cfg_path)?;
+        for srv in servers {
+            let srv_id = srv.id.clone();
+            match mcp_proxy.mount(srv).await {
+                Ok(()) => tracing::info!("Mounted upstream MCP server '{}'", srv_id),
+                Err(e) => tracing::warn!("Failed to mount upstream MCP '{}': {}", srv_id, e),
+            }
+        }
+    }
+
+    if enable_desktop {
+        let cfg = UpstreamServerConfig {
+            id: "agent_desktop".to_string(),
+            command: "agent-desktop".to_string(),
+            args: vec!["mcp".to_string()],
+            env: HashMap::new(),
+        };
+        match mcp_proxy.mount(cfg).await {
+            Ok(()) => tracing::info!("Mounted external 'agent-desktop mcp' upstream server"),
+            Err(e) => tracing::warn!(
+                "Could not mount 'agent-desktop mcp' (is agent-desktop installed in PATH?): {}",
+                e
+            ),
+        }
+    }
+
+    let mounted = mcp_proxy.mounted_ids().await;
+    let flavor = if fd_tools_desktop::is_embedded() {
+        "full (embedded-desktop)"
+    } else {
+        "standard"
+    };
+
     let ws_display = workspace_root.display().to_string();
     let state = HubState {
         workspace_root,
@@ -141,7 +212,7 @@ async fn start_hub(
         nodes: NodeRegistry::default(),
         approvals: ApprovalManager::default(),
         skills: SkillLoader::new(skills_dir),
-        mcp_proxy: McpAggregator::default(),
+        mcp_proxy,
         event_tx,
     };
 
@@ -151,12 +222,23 @@ async fn start_hub(
         .with_context(|| format!("Failed to bind address {} (is the port already in use?)", listen))?;
 
     println!("============================================================");
-    println!("  ForgeDock v{} ({} mode) is running!", env!("CARGO_PKG_VERSION"), mode);
+    println!(
+        "  ForgeDock v{} [{} | {} mode] is running!",
+        env!("CARGO_PKG_VERSION"),
+        flavor,
+        mode
+    );
     println!("  Console   : http://{}/", listen);
     println!("  Health    : http://{}/health", listen);
     println!("  MCP URL   : http://{}/mcp  (Bearer Header)", listen);
     println!("  MCP Web   : http://{}/mcp/<YOUR_TOKEN>  (Path Auth)", listen);
     println!("  Workspace : {}", ws_display);
+    if fd_tools_desktop::is_embedded() {
+        println!("  Desktop   : Built-in Accessibility Tree (8 desktop_* tools)");
+    }
+    if !mounted.is_empty() {
+        println!("  Upstream  : {}", mounted.join(", "));
+    }
     println!("  Press Ctrl+C to stop.");
     println!("============================================================");
 

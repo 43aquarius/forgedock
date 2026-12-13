@@ -1,7 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::HashMap, process::Stdio, sync::Arc};
+use std::{collections::HashMap, path::Path, process::Stdio, sync::Arc};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
@@ -12,9 +12,60 @@ use tokio::{
 pub struct UpstreamServerConfig {
     pub id: String,
     pub command: String,
+    #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
+}
+
+/// Load upstream stdio MCP server configs from a JSON file.
+/// Supports both standard `{ "mcpServers": { "id": { "command", "args", "env" } } }`
+/// and array `[{ "id", "command", "args", "env" }]` formats.
+pub fn load_mcp_config(path: &Path) -> Result<Vec<UpstreamServerConfig>> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read MCP config file: {}", path.display()))?;
+    let val: Value = serde_json::from_str(&raw)
+        .with_context(|| format!("Invalid JSON in MCP config file: {}", path.display()))?;
+
+    if let Some(obj) = val.get("mcpServers").and_then(|v| v.as_object()) {
+        let mut out = Vec::with_capacity(obj.len());
+        for (id, entry) in obj {
+            let command = entry
+                .get("command")
+                .and_then(|v| v.as_str())
+                .with_context(|| format!("Missing 'command' for MCP server '{}'", id))?
+                .to_string();
+            let args = entry
+                .get("args")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let env = entry
+                .get("env")
+                .and_then(|v| v.as_object())
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.push(UpstreamServerConfig {
+                id: id.replace('-', "_"),
+                command,
+                args,
+                env,
+            });
+        }
+        return Ok(out);
+    }
+
+    let list: Vec<UpstreamServerConfig> = serde_json::from_value(val)
+        .context("Expected either {\"mcpServers\": {...}} or an array of UpstreamServerConfig")?;
+    Ok(list)
 }
 
 struct StdioUpstream {
@@ -34,7 +85,9 @@ impl StdioUpstream {
             .stderr(Stdio::null())
             .kill_on_drop(true);
 
-        let mut child = cmd.spawn().with_context(|| format!("Failed to spawn MCP '{}'", cfg.id))?;
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("Failed to spawn MCP '{}' ({})", cfg.id, cfg.command))?;
         let stdin = child.stdin.take().context("Missing stdin")?;
         let stdout = child.stdout.take().context("Missing stdout")?;
 
@@ -51,11 +104,24 @@ impl StdioUpstream {
                 json!({
                     "protocolVersion": "2025-03-26",
                     "capabilities": {},
-                    "clientInfo": { "name": "ForgeDock-Proxy", "version": "0.1.0" }
+                    "clientInfo": { "name": "ForgeDock-Proxy", "version": env!("CARGO_PKG_VERSION") }
                 }),
             )
             .await?;
+
+        // Send standard MCP initialized notification
+        me.notify("notifications/initialized", json!({})).await?;
         Ok(me)
+    }
+
+    async fn notify(&self, method: &str, params: Value) -> Result<()> {
+        let msg = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        let mut line = serde_json::to_string(&msg)?;
+        line.push('\n');
+        let mut stdin = self.stdin.lock().await;
+        stdin.write_all(line.as_bytes()).await?;
+        stdin.flush().await?;
+        Ok(())
     }
 
     async fn rpc(&self, method: &str, params: Value) -> Result<Value> {
@@ -101,6 +167,10 @@ impl McpAggregator {
         Ok(())
     }
 
+    pub async fn mounted_ids(&self) -> Vec<String> {
+        self.servers.read().await.keys().cloned().collect()
+    }
+
     pub async fn list_aggregated_tools(&self) -> Vec<Value> {
         let map = self.servers.read().await;
         let mut all = Vec::new();
@@ -110,7 +180,8 @@ impl McpAggregator {
                     for t in tools {
                         let mut cloned = t.clone();
                         if let Some(name) = cloned.get("name").and_then(|v| v.as_str()) {
-                            cloned["name"] = Value::String(format!("mcp__{}__{}", server_id, name));
+                            cloned["name"] =
+                                Value::String(format!("mcp__{}__{}", server_id, name));
                             all.push(cloned);
                         }
                     }

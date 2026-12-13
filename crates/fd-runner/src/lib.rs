@@ -77,6 +77,10 @@ pub async fn run_node_loop(cfg: RunnerConfig) -> Result<()> {
 }
 
 async fn execute_local_tool(root: &PathBuf, jobs: &JobManager, tool: &str, args: &Value) -> Result<String> {
+    if fd_tools_desktop::is_desktop_tool(tool) {
+        return fd_tools_desktop::exec_desktop_tool(tool, args).await;
+    }
+
     match tool {
         "fs_read" => fd_tools_dev::exec_fs_read(root, args).await,
         "fs_write" => fd_tools_dev::exec_fs_write(root, args).await,

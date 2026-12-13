@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+embedded-desktop = ["fd-tools-desktop/embedded"]
+
 [dependencies]
 anyhow = { workspace = true }
 axum = { workspace = true }
@@ -12,6 +16,7 @@ fd-mcp-proxy = { path = "../fd-mcp-proxy" }
 fd-protocol = { path = "../fd-protocol" }
 fd-storage = { path = "../fd-storage" }
 fd-tools-browser = { path = "../fd-tools-browser" }
+fd-tools-desktop = { path = "../fd-tools-desktop" }
 fd-tools-dev = { path = "../fd-tools-dev" }
 fd-tools-ops = { path = "../fd-tools-ops" }
 futures = { workspace = true }

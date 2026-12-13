@@ -1,0 +1,31 @@
+[package]
+name = "fd-tools-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+embedded = [
+    "dep:tokio",
+    "dep:agent-desktop-core",
+    "dep:agent-desktop-windows",
+    "dep:agent-desktop-macos",
+    "dep:agent-desktop-linux",
+]
+
+[dependencies]
+anyhow = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, optional = true }
+
+agent-desktop-core = { git = "https://github.com/vercel-labs/agent-desktop", tag = "v1.4.1", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+agent-desktop-windows = { git = "https://github.com/vercel-labs/agent-desktop", tag = "v1.4.1", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+agent-desktop-macos = { git = "https://github.com/vercel-labs/agent-desktop", tag = "v1.4.1", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+agent-desktop-linux = { git = "https://github.com/vercel-labs/agent-desktop", tag = "v1.4.1", optional = true }

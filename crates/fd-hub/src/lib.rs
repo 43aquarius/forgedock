@@ -43,10 +43,21 @@ pub struct HubState {
 
 pub fn build_router(state: HubState) -> Router {
     let cors = CorsLayer::permissive().expose_headers(Any);
+    let flavor = if fd_tools_desktop::is_embedded() {
+        "full"
+    } else {
+        "standard"
+    };
     Router::new()
         .route(
             "/health",
-            get(|| async { Json(json!({"status": "ok", "version": env!("CARGO_PKG_VERSION")})) }),
+            get(move || async move {
+                Json(json!({
+                    "status": "ok",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "flavor": flavor
+                }))
+            }),
         )
         .route(
             "/mcp",
@@ -228,6 +239,7 @@ async fn process_mcp_request(
         "ping" => JsonRpcResponse::ok(req.id, json!({})),
         "tools/list" => {
             let mut tools = core_tool_schemas();
+            tools.extend(fd_tools_desktop::desktop_tool_schemas());
             tools.extend(state.mcp_proxy.list_aggregated_tools().await);
             JsonRpcResponse::ok(req.id, json!({ "tools": tools }))
         }
@@ -279,30 +291,31 @@ async fn dispatch_tool(
         }
     }
 
-    let exec_res: anyhow::Result<String> = if target_node != "local"
-        && matches!(
-            tool_name,
-            "fs_read"
-                | "fs_patch"
-                | "git_status_diff"
-                | "shell_exec"
-                | "job_poll"
-                | "job_kill"
-                | "ops_sys_info"
-                | "ops_docker_ps"
-                | "ops_docker_logs"
-                | "fs_write"
-                | "fs_delete"
-                | "fs_glob"
-                | "fs_grep"
-                | "ops_docker_action"
-                | "pc_screenshot"
-                | "pc_clipboard"
-                | "pc_open"
-                | "pc_notify"
-                | "pc_window_list"
-                | "pc_process_kill"
-        ) {
+    let is_remote_capable = matches!(
+        tool_name,
+        "fs_read"
+            | "fs_patch"
+            | "git_status_diff"
+            | "shell_exec"
+            | "job_poll"
+            | "job_kill"
+            | "ops_sys_info"
+            | "ops_docker_ps"
+            | "ops_docker_logs"
+            | "fs_write"
+            | "fs_delete"
+            | "fs_glob"
+            | "fs_grep"
+            | "ops_docker_action"
+            | "pc_screenshot"
+            | "pc_clipboard"
+            | "pc_open"
+            | "pc_notify"
+            | "pc_window_list"
+            | "pc_process_kill"
+    ) || fd_tools_desktop::is_desktop_tool(tool_name);
+
+    let exec_res: anyhow::Result<String> = if target_node != "local" && is_remote_capable {
         state
             .nodes
             .invoke_remote(target_node, session_id, tool_name, args.clone())
@@ -314,6 +327,8 @@ async fn dispatch_tool(
             .call_aggregated(tool_name, args.clone())
             .await
             .map(|v| v.to_string())
+    } else if fd_tools_desktop::is_desktop_tool(tool_name) {
+        fd_tools_desktop::exec_desktop_tool(tool_name, &args).await
     } else {
         match tool_name {
             "fs_read" => fd_tools_dev::exec_fs_read(&state.workspace_root, &args).await,

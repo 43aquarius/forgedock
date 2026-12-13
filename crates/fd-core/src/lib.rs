@@ -63,7 +63,10 @@ impl PolicyEngine {
             | "ops_docker_ps"
             | "ops_docker_logs"
             | "pc_screenshot"
-            | "pc_window_list" => RiskLevel::L0,
+            | "pc_window_list"
+            | "desktop_snapshot"
+            | "desktop_list_windows"
+            | "desktop_list_apps" => RiskLevel::L0,
             "pc_clipboard" => {
                 match args.get("action").and_then(|v| v.as_str()).unwrap_or("read") {
                     "read" => RiskLevel::L0,
@@ -75,8 +78,16 @@ impl PolicyEngine {
             | "job_kill"
             | "browser_navigate_snapshot"
             | "pc_open"
-            | "pc_notify" => RiskLevel::L1,
-            "fs_delete" | "pc_process_kill" => RiskLevel::L2,
+            | "pc_notify"
+            | "desktop_click"
+            | "desktop_type"
+            | "desktop_press"
+            | "desktop_focus_window" => RiskLevel::L1,
+            "fs_delete"
+            | "pc_process_kill"
+            | "desktop_close_app"
+            | "mcp__agent_desktop__close_app"
+            | "mcp__agent_desktop__desktop_close_app" => RiskLevel::L2,
             "ops_docker_action" => {
                 match args.get("action").and_then(|v| v.as_str()).unwrap_or("") {
                     "start" | "restart" => RiskLevel::L1,
@@ -102,17 +113,20 @@ impl PolicyEngine {
                 "fs_read", "fs_glob", "fs_grep", "git_status_diff", "job_poll",
                 "artifact_read", "cluster_list_nodes", "skill_list", "skill_load",
                 "ops_sys_info", "ops_docker_ps", "ops_docker_logs",
-                "pc_screenshot", "pc_window_list", "pc_clipboard (read)"
+                "pc_screenshot", "pc_window_list", "pc_clipboard (read)",
+                "desktop_snapshot", "desktop_list_windows", "desktop_list_apps"
             ],
             "l1_audited": [
                 "fs_write", "fs_patch", "job_kill", "browser_navigate_snapshot",
                 "pc_clipboard (write)", "pc_open", "pc_notify",
+                "desktop_click", "desktop_type", "desktop_press", "desktop_focus_window",
                 "shell_exec (safe commands)", "ops_docker_action (start/restart)",
                 "mcp__* (upstream tools)"
             ],
             "l2_hitl_approval": {
                 "tools": [
-                    "fs_delete", "pc_process_kill",
+                    "fs_delete", "pc_process_kill", "desktop_close_app",
+                    "mcp__agent_desktop__close_app",
                     "ops_docker_action (stop/remove)", "unknown tools"
                 ],
                 "shell_regex_patterns": self.l2_patterns.iter().map(|r| r.as_str()).collect::<Vec<_>>()
@@ -126,7 +140,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn policy_evaluates_dev_ops_pc_and_shell_risks() {
+    fn policy_evaluates_dev_ops_pc_desktop_and_shell_risks() {
         let engine = PolicyEngine::default();
         assert_eq!(engine.evaluate("fs_glob", &json!({})), RiskLevel::L0);
         assert_eq!(engine.evaluate("fs_grep", &json!({})), RiskLevel::L0);
@@ -136,6 +150,11 @@ mod tests {
         assert_eq!(engine.evaluate("pc_clipboard", &json!({"action": "read"})), RiskLevel::L0);
         assert_eq!(engine.evaluate("pc_clipboard", &json!({"action": "write"})), RiskLevel::L1);
         assert_eq!(engine.evaluate("pc_process_kill", &json!({"pid": 123})), RiskLevel::L2);
+        assert_eq!(engine.evaluate("desktop_snapshot", &json!({})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("desktop_click", &json!({})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("desktop_close_app", &json!({})), RiskLevel::L2);
+        assert_eq!(engine.evaluate("mcp__agent_desktop__close_app", &json!({})), RiskLevel::L2);
+        assert_eq!(engine.evaluate("mcp__agent_desktop__snapshot", &json!({})), RiskLevel::L1);
         assert_eq!(engine.evaluate("ops_sys_info", &json!({})), RiskLevel::L0);
         assert_eq!(engine.evaluate("ops_docker_action", &json!({"action": "restart"})), RiskLevel::L1);
         assert_eq!(engine.evaluate("ops_docker_action", &json!({"action": "remove"})), RiskLevel::L2);

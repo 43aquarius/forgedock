@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+embedded-desktop = ["fd-hub/embedded-desktop", "fd-runner/embedded-desktop", "fd-tools-desktop/embedded"]
+
 [[bin]]
 name = "forgedock"
 path = "src/main.rs"
@@ -17,6 +21,7 @@ fd-hub = { path = "../../crates/fd-hub" }
 fd-mcp-proxy = { path = "../../crates/fd-mcp-proxy" }
 fd-runner = { path = "../../crates/fd-runner" }
 fd-storage = { path = "../../crates/fd-storage" }
+fd-tools-desktop = { path = "../../crates/fd-tools-desktop" }
 fd-tools-dev = { path = "../../crates/fd-tools-dev" }
 tokio = { workspace = true }
 tracing = { workspace = true }
