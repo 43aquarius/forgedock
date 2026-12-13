@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="1200" height="560">
+  <defs>
+    <linearGradient id="archBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38BDF8"/>
+    </marker>
+    <marker id="arrowIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#818CF8"/>
+    </marker>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2DD4BF"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="560" rx="18" fill="url(#archBg)" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="42" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="18" font-weight="700" fill="#F8FAFC">ForgeDock System Architecture</text>
+  <text x="36" y="64" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13" fill="#94A3B8">Single-binary Hub control plane + encrypted reverse WebSocket execution mesh + 33 native tools</text>
+
+  <!-- LAYER 1: AI CLIENTS -->
+  <g transform="translate(36, 86)">
+    <rect x="0" y="0" width="1128" height="84" rx="12" fill="#111C33" stroke="#1E3A5F" stroke-width="1.2"/>
+    <text x="18" y="24" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.8" fill="#38BDF8">LAYER 1 · AI CLIENTS &amp; MCP HOSTS</text>
+
+    <rect x="18" y="36" width="340" height="36" rx="8" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.5"/>
+    <text x="188" y="59" text-anchor="middle" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="13.5" font-weight="600" fill="#E0F2FE">ChatGPT Web (Custom MCP App)</text>
+
+    <rect x="394" y="36" width="340" height="36" rx="8" fill="#0F172A" stroke="#818CF8" stroke-opacity="0.5"/>
+    <text x="564" y="59" text-anchor="middle" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="13.5" font-weight="600" fill="#E0E7FF">Gemini Web (Dev Mode MCP)</text>
+
+    <rect x="770" y="36" width="340" height="36" rx="8" fill="#0F172A" stroke="#C084FC" stroke-opacity="0.5"/>
+    <text x="940" y="59" text-anchor="middle" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="13.5" font-weight="600" fill="#F3E8FF">Cursor · Claude Desktop · Windsurf</text>
+  </g>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="600" y1="170" x2="600" y2="210" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <rect x="395" y="178" width="410" height="22" rx="11" fill="#0B1120" stroke="#38BDF8" stroke-opacity="0.4"/>
+  <text x="600" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#7DD3FC">Streamable HTTP MCP (/mcp + Bearer Token) via Tunnel / LAN</text>
+
+  <!-- LAYER 2: FORGEDOCK HUB -->
+  <g transform="translate(36, 214)">
+    <rect x="0" y="0" width="1128" height="142" rx="12" fill="#131B2E" stroke="#4F46E5" stroke-opacity="0.7" stroke-width="1.5"/>
+    <text x="18" y="24" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.8" fill="#818CF8">LAYER 2 · FORGEDOCK HUB CONTROL PLANE (forgedock local / hub)</text>
+
+    <!-- 4 Internal Subsystems -->
+    <rect x="18" y="38" width="256" height="88" rx="10" fill="#0F172A" stroke="#334155"/>
+    <text x="34" y="61" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#F8FAFC">MCP Router &amp; Proxy</text>
+    <text x="34" y="81" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" fill="#94A3B8">• JSON-RPC 2.0 Streamable HTTP</text>
+    <text x="34" y="99" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" fill="#94A3B8">• --mcp-config Stdio Proxy</text>
+    <text x="34" y="117" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" fill="#94A3B8">• Node Routing (target_node)</text>
+
+    <rect x="296" y="38" width="256" height="88" rx="10" fill="#0F172A" stroke="#F59E0B" stroke-opacity="0.5"/>
+    <text x="312" y="61" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#FEF3C7">L0 / L1 / L2 HITL Gate</text>
+    <text x="312" y="81" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" fill="#94A3B8">• L0 Read · L1 Write · L2 High-Risk</text>
+    <text x="312" y="99" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" fill="#94A3B8">• Workspace Path Jail &amp; Rules</text>
+    <text x="312" y="117" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" fill="#94A3B8">• Interactive Approval Pause</text>
+
+    <rect x="574" y="38" width="256" height="88" rx="10" fill="#0F172A" stroke="#2DD4BF" stroke-opacity="0.5"/>
+    <text x="590" y="61" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#CCFBF1">SQLite WAL Persistence</text>
+    <text x="590" y="81" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" fill="#94A3B8">• Full Audit Trail &amp; Tool Logs</text>
+    <text x="590" y="99" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" fill="#94A3B8">• Async Jobs &amp; Watchdog State</text>
+    <text x="590" y="117" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" fill="#94A3B8">• Artifact &amp; Snapshot Store</text>
+
+    <rect x="852" y="38" width="258" height="88" rx="10" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.5"/>
+    <text x="868" y="61" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#E0F2FE">Embedded Web Console</text>
+    <text x="868" y="81" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" fill="#94A3B8">• Live SSE Stream (/ui)</text>
+    <text x="868" y="99" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" fill="#94A3B8">• One-Click L2 Approval Cards</text>
+    <text x="868" y="117" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" fill="#94A3B8">• Git Diff &amp; Node Telemetry</text>
+  </g>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="340" y1="356" x2="340" y2="396" stroke="#2DD4BF" stroke-width="2" marker-end="url(#arrowTeal)"/>
+  <line x1="860" y1="356" x2="860" y2="396" stroke="#818CF8" stroke-width="2" marker-end="url(#arrowIndigo)"/>
+  <rect x="192" y="364" width="296" height="22" rx="11" fill="#0B1120" stroke="#2DD4BF" stroke-opacity="0.45"/>
+  <text x="340" y="379" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#5EEAD4">In-Process Local Node (Zero Latency)</text>
+  <rect x="692" y="364" width="336" height="22" rx="11" fill="#0B1120" stroke="#818CF8" stroke-opacity="0.45"/>
+  <text x="860" y="379" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#C7D2FE">Reverse WebSocket Mesh (/ws/node) · NAT Friendly</text>
+
+  <!-- LAYER 3: 33 NATIVE TOOLS ACROSS NODES -->
+  <g transform="translate(36, 400)">
+    <rect x="0" y="0" width="1128" height="136" rx="12" fill="#0F1C24" stroke="#2DD4BF" stroke-opacity="0.55" stroke-width="1.3"/>
+    <text x="18" y="24" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.8" fill="#2DD4BF">LAYER 3 · EXECUTION NODES &amp; 33 BUILT-IN NATIVE TOOLS (Windows · macOS · Linux)</text>
+
+    <rect x="18" y="38" width="206" height="84" rx="8" fill="#0B1320" stroke="#334155"/>
+    <text x="30" y="59" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#38BDF8">Dev &amp; Git (10)</text>
+    <text x="30" y="77" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">fs_read / write / patch</text>
+    <text x="30" y="93" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">fs_glob / grep / delete</text>
+    <text x="30" y="109" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">git_diff · shell · job_*</text>
+
+    <rect x="239" y="38" width="206" height="84" rx="8" fill="#0B1320" stroke="#334155"/>
+    <text x="251" y="59" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#818CF8">Desktop A11y (8)</text>
+    <text x="251" y="77" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">desktop_snapshot (@eN)</text>
+    <text x="251" y="93" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">click · type · press</text>
+    <text x="251" y="109" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">windows · apps · focus</text>
+
+    <rect x="460" y="38" width="206" height="84" rx="8" fill="#0B1320" stroke="#334155"/>
+    <text x="472" y="59" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#2DD4BF">PC Control (6)</text>
+    <text x="472" y="77" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">pc_screenshot</text>
+    <text x="472" y="93" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">pc_clipboard · pc_open</text>
+    <text x="472" y="109" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">notify · win_list · kill</text>
+
+    <rect x="681" y="38" width="206" height="84" rx="8" fill="#0B1320" stroke="#334155"/>
+    <text x="693" y="59" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#F59E0B">Ops &amp; Docker (4)</text>
+    <text x="693" y="77" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">ops_sys_info</text>
+    <text x="693" y="93" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">ops_docker_ps / logs</text>
+    <text x="693" y="109" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">ops_docker_action (L1/2)</text>
+
+    <rect x="902" y="38" width="208" height="84" rx="8" fill="#0B1320" stroke="#334155"/>
+    <text x="914" y="59" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#C084FC">Browser &amp; Mesh (5)</text>
+    <text x="914" y="77" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">browser_navigate_snapshot</text>
+    <text x="914" y="93" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">skill_list / skill_load</text>
+    <text x="914" y="109" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">cluster_nodes · artifact</text>
+  </g>
+</svg>

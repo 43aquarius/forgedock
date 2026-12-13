@@ -117,18 +117,13 @@ async fn main() -> Result<()> {
         }
         Commands::Node { hub, id, workspace, token } => {
             let ws = normalize_workspace(workspace)?;
-            let flavor = if fd_tools_desktop::is_embedded() {
-                "full (embedded-desktop)"
-            } else {
-                "standard"
-            };
             if let Err(e) = fd_tools_desktop::init_desktop_runtime() {
                 tracing::warn!("Desktop runtime init warning: {}", e);
             }
             let exe_display = std::env::current_exe()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|_| "unknown".to_string());
-            println!("ForgeDock v{} [node | {}]", env!("CARGO_PKG_VERSION"), flavor);
+            println!("ForgeDock v{} [node mode]", env!("CARGO_PKG_VERSION"));
             println!("  Node ID   : {}", id);
             println!("  Hub URL   : {}", hub);
             println!("  PID       : {}", std::process::id());
@@ -214,11 +209,7 @@ async fn start_hub(
     }
 
     let mounted = mcp_proxy.mounted_ids().await;
-    let flavor = if fd_tools_desktop::is_embedded() {
-        "full (embedded-desktop)"
-    } else {
-        "standard"
-    };
+
 
     let ws_display = workspace_root.display().to_string();
     let state = HubState {
@@ -241,9 +232,8 @@ async fn start_hub(
 
     println!("============================================================");
     println!(
-        "  ForgeDock v{} [{} | {} mode] is running!",
+        "  ForgeDock v{} ({} mode) is running!",
         env!("CARGO_PKG_VERSION"),
-        flavor,
         mode
     );
     println!("  Console   : http://{}/", listen);

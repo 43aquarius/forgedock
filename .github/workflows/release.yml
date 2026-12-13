@@ -15,56 +15,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Standard builds (lightweight, supports --enable-desktop and --mcp-config)
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            flavor: standard
-            features: ""
-            src_bin: forgedock.exe
-            out_bin: forgedock.exe
+            bin: forgedock.exe
             asset: forgedock.exe
             archive: false
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            flavor: standard
-            features: ""
-            src_bin: forgedock
-            out_bin: forgedock
+            bin: forgedock
             asset: forgedock-linux.tar.gz
             archive: true
           - os: macos-latest
             target: aarch64-apple-darwin
-            flavor: standard
-            features: ""
-            src_bin: forgedock
-            out_bin: forgedock
+            bin: forgedock
             asset: forgedock-macos.tar.gz
-            archive: true
-
-          # Full builds (embedded agent-desktop Accessibility Tree GUI engine, 33 built-in tools)
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            flavor: full
-            features: "--features embedded-desktop"
-            src_bin: forgedock.exe
-            out_bin: forgedock-full.exe
-            asset: forgedock-full.exe
-            archive: false
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            flavor: full
-            features: "--features embedded-desktop"
-            src_bin: forgedock
-            out_bin: forgedock-full
-            asset: forgedock-full-linux.tar.gz
-            archive: true
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            flavor: full
-            features: "--features embedded-desktop"
-            src_bin: forgedock
-            out_bin: forgedock-full
-            asset: forgedock-full-macos.tar.gz
             archive: true
 
     runs-on: ${{ matrix.os }}
@@ -83,17 +47,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Build release CLI (${{ matrix.flavor }})
-        run: cargo build --release -p forgedock-cli --target ${{ matrix.target }} ${{ matrix.features }}
+      - name: Build release CLI
+        run: cargo build --release -p forgedock-cli --target ${{ matrix.target }}
       - name: Prepare artifact
         shell: bash
         run: |
-          mkdir -p dist-stage
-          cp target/${{ matrix.target }}/release/${{ matrix.src_bin }} dist-stage/${{ matrix.out_bin }}
           if [ "${{ matrix.archive }}" = "true" ]; then
-            tar -czf ${{ matrix.asset }} -C dist-stage ${{ matrix.out_bin }}
+            tar -czf ${{ matrix.asset }} -C target/${{ matrix.target }}/release ${{ matrix.bin }}
           else
-            cp dist-stage/${{ matrix.out_bin }} ${{ matrix.asset }}
+            cp target/${{ matrix.target }}/release/${{ matrix.bin }} ${{ matrix.asset }}
           fi
       - name: Upload to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')

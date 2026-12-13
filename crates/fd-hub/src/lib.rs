@@ -43,11 +43,7 @@ pub struct HubState {
 
 pub fn build_router(state: HubState) -> Router {
     let cors = CorsLayer::permissive().expose_headers(Any);
-    let flavor = if fd_tools_desktop::is_embedded() {
-        "full"
-    } else {
-        "standard"
-    };
+    let desktop_embedded = fd_tools_desktop::is_embedded();
     let exe_path = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
@@ -62,7 +58,7 @@ pub fn build_router(state: HubState) -> Router {
                     Json(json!({
                         "status": "ok",
                         "version": env!("CARGO_PKG_VERSION"),
-                        "flavor": flavor,
+                        "desktop_embedded": desktop_embedded,
                         "pid": std::process::id(),
                         "exe_path": exe,
                         "workspace": ws
