@@ -5,6 +5,23 @@ pub const fn is_embedded() -> bool {
     cfg!(feature = "embedded")
 }
 
+/// Initialize OS desktop automation runtime (idempotent, safe to call multiple times).
+/// On Windows, registers process-wide COM MTA via `CoIncrementMTAUsage`, sets
+/// Per-Monitor-V2 DPI awareness, and installs the Windows private-file backend so
+/// Tokio worker threads can create bounded `CUIAutomation8` clients without `CO_E_NOTINITIALIZED`.
+pub fn init_desktop_runtime() -> Result<()> {
+    #[cfg(all(feature = "embedded", target_os = "windows"))]
+    {
+        agent_desktop_windows::bootstrap_hosted_library().map_err(|e| {
+            anyhow::anyhow!(
+                "Windows COM/MTA desktop runtime bootstrap failed: {} (ensure running in an interactive desktop session)",
+                e
+            )
+        })?;
+    }
+    Ok(())
+}
+
 pub fn desktop_tool_schemas() -> Vec<Value> {
     #[cfg(feature = "embedded")]
     {
@@ -179,6 +196,9 @@ fn exec_embedded_sync(tool: &str, args: &Value) -> Result<String> {
     };
     use anyhow::Context;
 
+    // Ensure process-wide COM MTA + DPI + private-file backend are initialized before UIA calls.
+    init_desktop_runtime()?;
+
     #[cfg(target_os = "windows")]
     let adapter = agent_desktop_windows::WindowsAdapter::new();
     #[cfg(target_os = "macos")]
@@ -272,6 +292,12 @@ fn exec_embedded_sync(tool: &str, args: &Value) -> Result<String> {
 
     match res {
         Ok(val) => Ok(serde_json::to_string_pretty(&val)?),
-        Err(err) => bail!("{}", err),
+        Err(err) => {
+            if let Some(suggestion) = err.suggestion() {
+                bail!("[{}] {} (Hint: {})", err.code(), err, suggestion);
+            } else {
+                bail!("[{}] {}", err.code(), err);
+            }
+        }
     }
 }

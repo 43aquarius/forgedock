@@ -18,6 +18,8 @@ use tokio::{
 use uuid::Uuid;
 
 const MAX_LOG_LINES: usize = 2000;
+/// Maximum total lifetime for a background shell job before watchdog terminates its process tree.
+const DEFAULT_MAX_JOB_RUNTIME_SEC: u64 = 300;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobOutputLine {
@@ -32,6 +34,7 @@ pub enum JobStatus {
     Running,
     Exited,
     Killed,
+    TimedOut,
 }
 
 struct ProcessTreeGuard {
@@ -92,6 +95,8 @@ impl JobManager {
 
     pub async fn spawn_and_wait(&self, cmd_str: &str, cwd: &Path, timeout_sec: u64) -> Result<Value> {
         let job_id = format!("job_{}", &Uuid::new_v4().simple().to_string()[..12]);
+        // Clamp synchronous wait so MCP HTTP requests return cleanly before client deadlines.
+        let sync_wait_sec = timeout_sec.clamp(1, 20);
 
         #[cfg(windows)]
         let mut cmd = {
@@ -144,18 +149,51 @@ impl JobManager {
         spawn_log_reader(handle.clone(), stderr, "stderr", self.log_tx.clone());
 
         let wait_handle = handle.clone();
+        let watchdog_log_tx = self.log_tx.clone();
         tokio::spawn(async move {
-            let status = child.wait().await.ok();
+            let wait_res = tokio::time::timeout(
+                Duration::from_secs(DEFAULT_MAX_JOB_RUNTIME_SEC),
+                child.wait(),
+            )
+            .await;
+
             let mut inner = wait_handle.inner.lock().await;
-            if inner.status == JobStatus::Running {
-                inner.status = JobStatus::Exited;
-                inner.exit_code = status.and_then(|s| s.code());
+            match wait_res {
+                Ok(status_res) => {
+                    if inner.status == JobStatus::Running {
+                        inner.status = JobStatus::Exited;
+                        inner.exit_code = status_res.ok().and_then(|s| s.code());
+                    }
+                }
+                Err(_) => {
+                    if inner.status == JobStatus::Running {
+                        inner.status = JobStatus::TimedOut;
+                        let entry = JobOutputLine {
+                            seq: inner.next_seq,
+                            stream: "system".to_string(),
+                            text: format!(
+                                "Watchdog terminated process tree after exceeding max runtime ({}s).",
+                                DEFAULT_MAX_JOB_RUNTIME_SEC
+                            ),
+                        };
+                        inner.next_seq += 1;
+                        if inner.logs.len() >= MAX_LOG_LINES {
+                            inner.logs.pop_front();
+                        }
+                        inner.logs.push_back(entry.clone());
+                        let jid = inner.id.clone();
+                        if let Some(tx) = &watchdog_log_tx {
+                            let _ = tx.send((jid, entry));
+                        }
+                    }
+                }
             }
+            // Dropping ProcessTreeGuard terminates any lingering child processes on Windows/Unix.
             inner.guard.take();
             wait_handle.done.notify_waiters();
         });
 
-        let _ = tokio::time::timeout(Duration::from_secs(timeout_sec), handle.done.notified()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(sync_wait_sec), handle.done.notified()).await;
         self.poll(&job_id, 0).await
     }
 
@@ -172,16 +210,24 @@ impl JobManager {
         let lines: Vec<&JobOutputLine> = inner.logs.iter().filter(|l| l.seq > after_seq).collect();
         let last_seq = lines.last().map(|l| l.seq).unwrap_or(after_seq);
 
-        Ok(json!({
+        let mut payload = json!({
             "job_id": inner.id,
             "command": inner.command,
             "status": inner.status,
             "exit_code": inner.exit_code,
             "last_seq": last_seq,
             "output": lines.iter().map(|l| format!("[{}] {}", l.stream, l.text)).collect::<Vec<_>>().join("\n")
-        }))
-    }
+        });
 
+        if inner.status == JobStatus::Running {
+            payload["hint"] = json!(format!(
+                "Command is still running in background (watchdog limit: {}s). Call job_poll(job_id='{}', after_seq={}) to read more output, or job_kill to stop it.",
+                DEFAULT_MAX_JOB_RUNTIME_SEC, inner.id, last_seq
+            ));
+        }
+
+        Ok(payload)
+    }
 
     pub async fn list_jobs(&self) -> Value {
         let handles: Vec<Arc<JobHandle>> = self.jobs.read().await.values().cloned().collect();

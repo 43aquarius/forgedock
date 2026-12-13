@@ -48,15 +48,25 @@ pub fn build_router(state: HubState) -> Router {
     } else {
         "standard"
     };
+    let exe_path = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    let ws_path = state.workspace_root.display().to_string();
     Router::new()
         .route(
             "/health",
-            get(move || async move {
-                Json(json!({
-                    "status": "ok",
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "flavor": flavor
-                }))
+            get(move || {
+                let exe = exe_path.clone();
+                let ws = ws_path.clone();
+                async move {
+                    Json(json!({
+                        "status": "ok",
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "flavor": flavor,
+                        "exe_path": exe,
+                        "workspace": ws
+                    }))
+                }
             }),
         )
         .route(
@@ -340,7 +350,7 @@ async fn dispatch_tool(
             "git_status_diff" => fd_tools_dev::exec_git_status_diff(&state.workspace_root, &args).await,
             "shell_exec" => {
                 let cmd = args["command"].as_str().unwrap_or("");
-                let timeout = args.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(15).min(60);
+                let timeout = args.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(8).min(20);
                 let cwd = match args.get("cwd").and_then(|v| v.as_str()) {
                     Some(sub) => match resolve_safe_path(&state.workspace_root, sub) {
                         Ok(p) => p,
@@ -376,9 +386,21 @@ async fn dispatch_tool(
             "browser_navigate_snapshot" => {
                 let url = args["url"].as_str().unwrap_or("");
                 let port = args.get("debug_port").and_then(|v| v.as_u64()).unwrap_or(9222) as u16;
-                fd_tools_browser::browser_navigate_and_snapshot(port, url)
-                    .await
-                    .map(|v| v.to_string())
+                let auto_launch = args.get("auto_launch").and_then(|v| v.as_bool()).unwrap_or(false);
+                let profile_dir = match args.get("profile_dir").and_then(|v| v.as_str()) {
+                    Some(rel) => resolve_safe_path(&state.workspace_root, rel).ok(),
+                    None => Some(state.workspace_root.join(".forgedock-browser-profile")),
+                };
+                fd_tools_browser::browser_navigate_and_snapshot_with_opts(
+                    fd_tools_browser::BrowserOptions {
+                        debug_port: port,
+                        auto_launch,
+                        profile_dir,
+                    },
+                    url,
+                )
+                .await
+                .map(|v| v.to_string())
             }
             "ops_sys_info" => fd_tools_ops::exec_ops_sys_info(&args).await,
             "ops_docker_ps" => fd_tools_ops::exec_ops_docker_ps(&args).await,

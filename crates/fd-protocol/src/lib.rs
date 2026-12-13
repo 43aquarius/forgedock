@@ -98,7 +98,7 @@ pub fn core_tool_schemas() -> Vec<Value> {
                     "node": { "type": "string" },
                     "command": { "type": "string" },
                     "cwd": { "type": "string", "description": "Relative subdir inside workspace" },
-                    "timeout_sec": { "type": "integer", "default": 15, "maximum": 60 }
+                    "timeout_sec": { "type": "integer", "default": 8, "maximum": 20, "description": "Sync wait seconds before switching to background job_id (default: 8, max: 20)" }
                 },
                 "required": ["command"]
             }
@@ -180,7 +180,9 @@ pub fn core_tool_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "url": { "type": "string" },
-                    "debug_port": { "type": "integer", "default": 9222 }
+                    "debug_port": { "type": "integer", "default": 9222 },
+                    "auto_launch": { "type": "boolean", "default": false, "description": "Automatically launch local Edge/Chrome with remote debugging if port is not listening" },
+                    "profile_dir": { "type": "string", "description": "Optional browser user-data-dir inside workspace (default: .forgedock-browser-profile)" }
                 },
                 "required": ["url"]
             }

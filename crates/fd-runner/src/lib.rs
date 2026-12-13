@@ -91,7 +91,7 @@ async fn execute_local_tool(root: &PathBuf, jobs: &JobManager, tool: &str, args:
         "git_status_diff" => fd_tools_dev::exec_git_status_diff(root, args).await,
         "shell_exec" => {
             let cmd = args["command"].as_str().unwrap_or("");
-            let timeout = args.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(15).min(60);
+            let timeout = args.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(8).min(20);
             let cwd = match args.get("cwd").and_then(|v| v.as_str()) {
                 Some(sub) => resolve_safe_path(root, sub)?,
                 None => root.clone(),

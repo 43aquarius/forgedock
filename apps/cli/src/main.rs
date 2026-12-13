@@ -122,9 +122,16 @@ async fn main() -> Result<()> {
             } else {
                 "standard"
             };
+            if let Err(e) = fd_tools_desktop::init_desktop_runtime() {
+                tracing::warn!("Desktop runtime init warning: {}", e);
+            }
+            let exe_display = std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "unknown".to_string());
             println!("ForgeDock v{} [node | {}]", env!("CARGO_PKG_VERSION"), flavor);
             println!("  Node ID   : {}", id);
             println!("  Hub URL   : {}", hub);
+            println!("  Binary    : {}", exe_display);
             println!("  Workspace : {}", ws.display());
             println!("Connecting to Hub... (Press Ctrl+C to stop)");
             run_node_loop(RunnerConfig {
@@ -148,6 +155,16 @@ async fn start_hub(
     mcp_config: Option<PathBuf>,
     enable_desktop: bool,
 ) -> Result<()> {
+    if let Err(e) = fd_tools_desktop::init_desktop_runtime() {
+        tracing::warn!("Desktop runtime init warning: {}", e);
+    }
+    let exe_display = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    let db_display = std::env::current_dir()
+        .map(|d| d.join("forgedock.db").display().to_string())
+        .unwrap_or_else(|_| "forgedock.db".to_string());
+    let skills_display = skills_dir.display().to_string();
     let storage = Storage::connect("sqlite://forgedock.db?mode=rwc")
         .await
         .context("Failed to initialize SQLite storage (forgedock.db)")?;
@@ -232,6 +249,9 @@ async fn start_hub(
     println!("  Health    : http://{}/health", listen);
     println!("  MCP URL   : http://{}/mcp  (Bearer Header)", listen);
     println!("  MCP Web   : http://{}/mcp/<YOUR_TOKEN>  (Path Auth)", listen);
+    println!("  Binary    : {}", exe_display);
+    println!("  Database  : {}", db_display);
+    println!("  Skills    : {}", skills_display);
     println!("  Workspace : {}", ws_display);
     if fd_tools_desktop::is_embedded() {
         println!("  Desktop   : Built-in Accessibility Tree (8 desktop_* tools)");
