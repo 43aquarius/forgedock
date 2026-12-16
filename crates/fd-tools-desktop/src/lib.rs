@@ -28,7 +28,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
         vec![
             json!({
                 "name": "desktop_snapshot",
-                "description": "Read the OS accessibility tree of a desktop application window and return interactive elements with @snapshot:eN refs. Automatically detects sparse/Electron/Canvas windows (tree_status: 'rich' | 'thin' | 'empty') and recommends visual fallback when needed.",
+                "description": "Read the OS accessibility tree of a desktop application window and return interactive elements with @snapshot:eN refs, tree_status ('rich' | 'thin' | 'empty'), and a stable frame_hash. Pass previous_frame to omit the full tree when the window has not changed.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -40,6 +40,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "skeleton": { "type": "boolean", "default": false },
                         "max_depth": { "type": "integer", "default": 8, "minimum": 1, "maximum": 20 },
                         "root_ref": { "type": "string", "description": "Optional @snapshot:eN ref to drill into" },
+                        "previous_frame": { "type": "string", "description": "Optional frame_hash from an earlier desktop_snapshot; if unchanged, returns unchanged=true without repeating the tree" },
                         "timeout_ms": { "type": "integer" }
                     }
                 }
@@ -232,8 +233,26 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                 }
             }),
             json!({
+                "name": "desktop_wait_for",
+                "description": "Poll a target window's accessibility tree with exponential backoff until visible text appears (until_text), disappears (until_gone), or the window frame_hash changes (until_frame_changed). Faster and safer than blind fixed waits.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "node": { "type": "string" },
+                        "app": { "type": "string", "description": "Target application name" },
+                        "window_id": { "type": "string", "description": "Target window ID" },
+                        "until_text": { "type": "string", "description": "Wait until this text appears in the accessibility tree (case-insensitive)" },
+                        "until_gone": { "type": "string", "description": "Wait until this text disappears from the accessibility tree (case-insensitive)" },
+                        "until_frame_changed": { "type": "string", "description": "Previous frame_hash; wait until the window tree hash differs" },
+                        "timeout_ms": { "type": "integer", "default": 3000, "minimum": 100, "maximum": 15000 },
+                        "max_depth": { "type": "integer", "default": 8, "minimum": 1, "maximum": 20 },
+                        "return_snapshot": { "type": "boolean", "default": false, "description": "Include the matched snapshot in the response" }
+                    }
+                }
+            }),
+            json!({
                 "name": "desktop_batch",
-                "description": "Execute a deterministic sequence of up to 12 desktop actions in a single MCP turn (focus_window, click, click_at, type, input_paste, press, scroll_at, wait) and optionally return a final snapshot or screenshot.",
+                "description": "Execute a deterministic sequence of up to 12 desktop actions and inline assertions in a single MCP turn (focus_window, click, click_at, type, input_paste, press, scroll_at, wait, expect_text, expect_gone). Supports dry_run=true to validate steps without dispatching input.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -241,13 +260,14 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "app": { "type": "string", "description": "Default app name inherited by steps" },
                         "window_id": { "type": "string", "description": "Default window_id inherited by steps" },
                         "headed": { "type": "boolean", "default": false },
+                        "dry_run": { "type": "boolean", "default": false, "description": "Validate step syntax and target window without sending any real input" },
                         "steps": {
                             "type": "array",
                             "maxItems": 12,
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "action": { "type": "string", "enum": ["focus_window", "click", "click_at", "type", "input_paste", "press", "scroll_at", "wait"] },
+                                    "action": { "type": "string", "enum": ["focus_window", "click", "click_at", "type", "input_paste", "press", "scroll_at", "wait", "expect_text", "expect_gone"] },
                                     "ref_id": { "type": "string" },
                                     "text": { "type": "string" },
                                     "combo": { "type": "string" },
@@ -260,6 +280,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                                     "replace": { "type": "boolean" },
                                     "submit": { "type": "boolean" },
                                     "headed": { "type": "boolean" },
+                                    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 10000 },
                                     "ms": { "type": "integer", "minimum": 0, "maximum": 5000 }
                                 },
                                 "required": ["action"]
@@ -342,6 +363,7 @@ pub fn is_desktop_tool(name: &str) -> bool {
             | "desktop_scroll_at"
             | "desktop_drag"
             | "desktop_input_paste"
+            | "desktop_wait_for"
             | "desktop_batch"
             | "desktop_list_windows"
             | "desktop_list_apps"
@@ -422,9 +444,95 @@ pub fn count_snapshot_refs(val: &Value) -> usize {
     n
 }
 
-/// Annotate a `desktop_snapshot` JSON payload with `element_count`, `tree_status`, and a visual fallback hint when sparse.
+/// Strip ephemeral `@<snapshot_id>:` prefixes so identical UI trees hash identically across snapshots.
+fn normalize_ref_string(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix('@') {
+        if let Some(idx) = rest.find(":e") {
+            return format!("@:{}", &rest[idx + 1..]);
+        }
+    }
+    s.to_string()
+}
+
+/// Compute a deterministic 64-bit FNV-1a frame hash over a snapshot's accessibility tree (ignoring ephemeral snapshot IDs).
+pub fn compute_frame_hash(val: &Value) -> String {
+    const FNV_OFFSET: u64 = 0xcbf29ce484222325;
+    const FNV_PRIME: u64 = 0x00000100000001B3;
+
+    fn mix(h: &mut u64, bytes: &[u8]) {
+        for &b in bytes {
+            *h ^= b as u64;
+            *h = h.wrapping_mul(FNV_PRIME);
+        }
+        *h ^= 0xff;
+        *h = h.wrapping_mul(FNV_PRIME);
+    }
+
+    fn walk(v: &Value, h: &mut u64) {
+        match v {
+            Value::Null => mix(h, b"null"),
+            Value::Bool(b) => mix(h, if *b { b"true" } else { b"false" }),
+            Value::Number(n) => mix(h, n.to_string().as_bytes()),
+            Value::String(s) => {
+                let norm = normalize_ref_string(s);
+                mix(h, norm.as_bytes());
+            }
+            Value::Array(arr) => {
+                mix(h, b"[");
+                for item in arr {
+                    walk(item, h);
+                }
+                mix(h, b"]");
+            }
+            Value::Object(map) => {
+                mix(h, b"{");
+                let mut keys: Vec<&String> = map
+                    .keys()
+                    .filter(|k| k.as_str() != "snapshot_id" && k.as_str() != "frame_hash")
+                    .collect();
+                keys.sort();
+                for k in keys {
+                    mix(h, k.as_bytes());
+                    walk(&map[k], h);
+                }
+                mix(h, b"}");
+            }
+        }
+    }
+
+    let mut h = FNV_OFFSET;
+    let target = val.get("tree").unwrap_or(val);
+    walk(target, &mut h);
+    format!("{:016x}", h)
+}
+
+/// Case-insensitive substring search across all user-visible text fields in a snapshot tree.
+pub fn tree_contains_text(val: &Value, needle: &str) -> bool {
+    let needle_lower = needle.to_lowercase();
+    if needle_lower.is_empty() {
+        return true;
+    }
+    fn walk(v: &Value, needle_lower: &str) -> bool {
+        match v {
+            Value::String(s) => s.to_lowercase().contains(needle_lower),
+            Value::Array(arr) => arr.iter().any(|x| walk(x, needle_lower)),
+            Value::Object(map) => map.iter().any(|(k, child)| {
+                if matches!(k.as_str(), "snapshot_id" | "ref_id" | "ref" | "frame_hash") {
+                    return false;
+                }
+                walk(child, needle_lower)
+            }),
+            _ => false,
+        }
+    }
+    let target = val.get("tree").unwrap_or(val);
+    walk(target, &needle_lower)
+}
+
+/// Annotate a `desktop_snapshot` JSON payload with `element_count`, `tree_status`, `frame_hash`, and a visual fallback hint when sparse.
 pub fn annotate_snapshot_density(val: &mut Value) {
     let count = count_snapshot_refs(val);
+    let frame_hash = compute_frame_hash(val);
     let status = if count == 0 {
         "empty"
     } else if count <= 2 {
@@ -435,6 +543,7 @@ pub fn annotate_snapshot_density(val: &mut Value) {
     if let Some(obj) = val.as_object_mut() {
         obj.insert("element_count".into(), json!(count));
         obj.insert("tree_status".into(), json!(status));
+        obj.insert("frame_hash".into(), json!(frame_hash));
         if status != "rich" {
             obj.insert(
                 "hint".into(),
@@ -743,6 +852,19 @@ fn exec_single_desktop_step(
             )
             .map_err(map_err)?;
             annotate_snapshot_density(&mut val);
+            if let Some(prev) = args.get("previous_frame").and_then(|v| v.as_str()) {
+                if val.get("frame_hash").and_then(|v| v.as_str()) == Some(prev) {
+                    return Ok(json!({
+                        "status": "ok",
+                        "unchanged": true,
+                        "frame_hash": prev,
+                        "element_count": val.get("element_count").cloned().unwrap_or(json!(0)),
+                        "tree_status": val.get("tree_status").cloned().unwrap_or(json!("unknown")),
+                        "window": val.get("window").cloned().unwrap_or(Value::Null),
+                        "app": val.get("app").cloned().unwrap_or(Value::Null)
+                    }));
+                }
+            }
             Ok(val)
         }
         "desktop_find" => find::execute(
@@ -1105,6 +1227,93 @@ fn exec_single_desktop_step(
             });
             Ok(attach_post_action_observation(val, args, adapter_ref, &vis_ctx, 450))
         }
+        "desktop_wait_for" => {
+            let until_text = args.get("until_text").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+            let until_gone = args.get("until_gone").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+            let until_frame = args.get("until_frame_changed").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+            if until_text.is_none() && until_gone.is_none() && until_frame.is_none() {
+                bail!("desktop_wait_for requires at least one of 'until_text', 'until_gone', or 'until_frame_changed'");
+            }
+            let timeout_ms = args.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(3000).clamp(100, 15000);
+            let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(8).min(20) as u8;
+            let want_snap = args.get("return_snapshot").and_then(|v| v.as_bool()).unwrap_or(false);
+
+            let start = std::time::Instant::now();
+            let backoff = [35u64, 60, 100, 180, 300];
+            let mut polls = 0usize;
+                        let mut last_snap: Option<Value> = None;
+
+            loop {
+                polls += 1;
+                let mut snap = snapshot::execute(
+                    SnapshotArgs {
+                        app: app.map(String::from),
+                        window_id: window_id.map(String::from),
+                        max_depth,
+                        include_bounds: false,
+                        interactive_only: false,
+                        compact: true,
+                        surface: SnapshotSurface::Window,
+                        skeleton: false,
+                        root_ref: None,
+                        timeout_ms: Some(2500),
+                        force_electron_a11y: false,
+                    },
+                    adapter_ref,
+                    ctx,
+                )
+                .map_err(map_err)?;
+                annotate_snapshot_density(&mut snap);
+                let cur_hash = snap
+                    .get("frame_hash")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+
+                let text_ok = until_text.is_none_or(|t| tree_contains_text(&snap, t));
+                let gone_ok = until_gone.is_none_or(|t| !tree_contains_text(&snap, t));
+                let frame_ok = until_frame.is_none_or(|prev| cur_hash != prev);
+
+                if want_snap {
+                    last_snap = Some(snap);
+                }
+
+                if text_ok && gone_ok && frame_ok {
+                    let mut out = json!({
+                        "status": "matched",
+                        "matched": true,
+                        "elapsed_ms": start.elapsed().as_millis() as u64,
+                        "polls": polls,
+                        "frame_hash": cur_hash
+                    });
+                    if let Some(s) = last_snap {
+                        out["snapshot"] = s;
+                    }
+                    return Ok(out);
+                }
+
+                let elapsed = start.elapsed().as_millis() as u64;
+                if elapsed >= timeout_ms {
+                    let mut out = json!({
+                        "status": "timeout",
+                        "matched": false,
+                        "elapsed_ms": elapsed,
+                        "polls": polls,
+                        "frame_hash": cur_hash,
+                        "until_text": until_text,
+                        "until_gone": until_gone,
+                        "until_frame_changed": until_frame
+                    });
+                    if let Some(s) = last_snap {
+                        out["snapshot"] = s;
+                    }
+                    return Ok(out);
+                }
+
+                let delay = backoff[(polls - 1).min(backoff.len() - 1)].min(timeout_ms - elapsed);
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+        }
         "desktop_batch" => {
             let steps = args
                 .get("steps")
@@ -1116,18 +1325,98 @@ fn exec_single_desktop_step(
             if steps.len() > 12 {
                 bail!("'steps' supports at most 12 actions per batch (got {})", steps.len());
             }
+            let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
 
-            let mut step_results = Vec::with_capacity(steps.len());
+            let mut plan_preview = Vec::with_capacity(steps.len());
             for (idx, step) in steps.iter().enumerate() {
                 let action = step
                     .get("action")
                     .and_then(|v| v.as_str())
                     .with_context(|| format!("step[{}] missing 'action'", idx))?;
+                match action {
+                    "focus_window" | "wait" => {}
+                    "click" => {
+                        step.get("ref_id").and_then(|v| v.as_str()).with_context(|| format!("step[{}] 'click' requires 'ref_id'", idx))?;
+                    }
+                    "click_at" | "scroll_at" => {
+                        step.get("x").and_then(|v| v.as_f64()).with_context(|| format!("step[{}] '{}' requires numeric 'x'", idx, action))?;
+                        step.get("y").and_then(|v| v.as_f64()).with_context(|| format!("step[{}] '{}' requires numeric 'y'", idx, action))?;
+                    }
+                    "type" => {
+                        step.get("ref_id").and_then(|v| v.as_str()).with_context(|| format!("step[{}] 'type' requires 'ref_id'", idx))?;
+                        step.get("text").and_then(|v| v.as_str()).with_context(|| format!("step[{}] 'type' requires 'text'", idx))?;
+                    }
+                    "input_paste" | "expect_text" | "expect_gone" => {
+                        step.get("text").and_then(|v| v.as_str()).with_context(|| format!("step[{}] '{}' requires 'text'", idx, action))?;
+                    }
+                    "press" => {
+                        step.get("combo").and_then(|v| v.as_str()).with_context(|| format!("step[{}] 'press' requires 'combo'", idx))?;
+                    }
+                    other => bail!("step[{}] unsupported batch action '{}'", idx, other),
+                }
+                plan_preview.push(json!({ "index": idx, "action": action, "valid": true }));
+            }
+
+            if dry_run {
+                let target_info = resolve_target_rect(adapter_ref, app, window_id, screen)
+                    .ok()
+                    .map(|(b, w)| {
+                        json!({
+                            "bounds": { "x": b.x, "y": b.y, "width": b.width, "height": b.height },
+                            "window_id": w.as_ref().map(|x| x.id.clone()),
+                            "app": w.as_ref().map(|x| x.app.clone()),
+                            "title": w.as_ref().map(|x| x.title.clone())
+                        })
+                    });
+                return Ok(json!({
+                    "status": "dry_run_ok",
+                    "dry_run": true,
+                    "validated_steps": plan_preview.len(),
+                    "plan": plan_preview,
+                    "target_window": target_info
+                }));
+            }
+
+            let mut step_results = Vec::with_capacity(steps.len());
+            for (idx, step) in steps.iter().enumerate() {
+                let action = step["action"].as_str().unwrap_or_default();
 
                 if action == "wait" {
                     let ms = step.get("ms").and_then(|v| v.as_u64()).unwrap_or(300).min(5000);
                     std::thread::sleep(std::time::Duration::from_millis(ms));
                     step_results.push(json!({ "index": idx, "action": "wait", "ms": ms, "status": "ok" }));
+                    continue;
+                }
+
+                if action == "expect_text" || action == "expect_gone" {
+                    let expected = step["text"].as_str().unwrap_or_default();
+                    let wait_args = json!({
+                        "app": step.get("app").and_then(|v| v.as_str()).or(app),
+                        "window_id": step.get("window_id").and_then(|v| v.as_str()).or(window_id),
+                        "until_text": if action == "expect_text" { json!(expected) } else { Value::Null },
+                        "until_gone": if action == "expect_gone" { json!(expected) } else { Value::Null },
+                        "timeout_ms": step.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(800).clamp(100, 10000),
+                        "return_snapshot": false
+                    });
+                    let check = exec_single_desktop_step("desktop_wait_for", &wait_args, adapter_ref, ctx)?;
+                    if !check.get("matched").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        bail!(
+                            "[EXPECTATION_FAILED] desktop_batch halted at step[{}] ({} '{}'): condition not met within {}ms (completed {}/{} steps; remaining steps were NOT dispatched)",
+                            idx,
+                            action,
+                            expected,
+                            check.get("elapsed_ms").and_then(|v| v.as_u64()).unwrap_or(0),
+                            idx,
+                            steps.len()
+                        );
+                    }
+                    step_results.push(json!({
+                        "index": idx,
+                        "action": action,
+                        "text": expected,
+                        "status": "matched",
+                        "elapsed_ms": check.get("elapsed_ms")
+                    }));
                     continue;
                 }
 
@@ -1292,9 +1581,29 @@ mod tests {
     }
 
     #[test]
-    fn desktop_schemas_expose_all_15_tools() {
+    fn frame_hash_is_stable_across_snapshot_ids_and_detects_ui_changes() {
+        let a = json!({
+            "snapshot_id": "s1111",
+            "tree": { "name": "Save", "ref_id": "@s1111:e1", "value": "Draft" }
+        });
+        let b = json!({
+            "snapshot_id": "s9999",
+            "tree": { "name": "Save", "ref_id": "@s9999:e1", "value": "Draft" }
+        });
+        let c = json!({
+            "snapshot_id": "s9999",
+            "tree": { "name": "Save", "ref_id": "@s9999:e1", "value": "Saved!" }
+        });
+        assert_eq!(compute_frame_hash(&a), compute_frame_hash(&b));
+        assert_ne!(compute_frame_hash(&b), compute_frame_hash(&c));
+        assert!(tree_contains_text(&c, "saved!"));
+        assert!(!tree_contains_text(&c, "s9999"));
+    }
+
+    #[test]
+    fn desktop_schemas_expose_all_16_tools() {
         let schemas = desktop_tool_schemas();
-        assert_eq!(schemas.len(), 15);
+        assert_eq!(schemas.len(), 16);
         for name in [
             "desktop_snapshot",
             "desktop_find",
@@ -1306,6 +1615,7 @@ mod tests {
             "desktop_scroll_at",
             "desktop_drag",
             "desktop_input_paste",
+            "desktop_wait_for",
             "desktop_batch",
             "desktop_list_windows",
             "desktop_list_apps",

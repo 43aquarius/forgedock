@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/badge/License-MIT-818CF8?style=flat-square)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-F59E0B?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-2DD4BF?style=flat-square)](#quick-start)
-[![Tools](https://img.shields.io/badge/Built--in%20Tools-40%20Native-A855F7?style=flat-square)](#built-in-tools-reference)
+[![Tools](https://img.shields.io/badge/Built--in%20Tools-41%20Native-A855F7?style=flat-square)](#built-in-tools-reference)
 
 <p align="center">
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
@@ -20,7 +20,7 @@
   <a href="#web-runtime-console">Console</a> •
   <a href="#connect-ai-clients">Connect AI Clients</a> •
   <a href="#multi-node-mesh">Multi-Node Mesh</a> •
-  <a href="#built-in-tools-reference">40 Tools</a> •
+  <a href="#built-in-tools-reference">41 Tools</a> •
   <a href="#faq--troubleshooting">FAQ</a>
 </p>
 
@@ -78,7 +78,7 @@ Open `http://127.0.0.1:8765/ui` in your browser while ForgeDock is running to in
 
 ### 1. Download the Binary
 
-Grab the latest unified release from [**GitHub Releases**](https://github.com/43aquarius/forgedock/releases/latest) (all 40 built-in tools + embedded desktop GUI engine included out of the box):
+Grab the latest unified release from [**GitHub Releases**](https://github.com/43aquarius/forgedock/releases/latest) (all 41 built-in tools + embedded desktop GUI engine included out of the box):
 
 | Platform | Asset | Install / Run |
 | :--- | :--- | :--- |
@@ -109,7 +109,7 @@ Point `--workspace` to the project folder you want the AI to work in and set a s
 Once started, ForgeDock prints its diagnostic banner with endpoints, PID, binary path, and SQLite database path:
 
 ```text
-ForgeDock v0.1.9 (Local Mode · Embedded Desktop GUI)
+ForgeDock v0.1.10 (Local Mode · Embedded Desktop GUI)
   PID       : 18420
   Binary    : /path/to/forgedock
   Workspace : /path/to/your/project
@@ -204,7 +204,7 @@ Already use community stdio MCP servers (GitHub, Postgres, Playwright, Fetch, et
 }
 ```
 
-Start ForgeDock with `--mcp-config mcp.json`. Proxied tools are automatically namespaced as `mcp_<server>__<tool>` and appear alongside ForgeDock's 40 native tools.
+Start ForgeDock with `--mcp-config mcp.json`. Proxied tools are automatically namespaced as `mcp_<server>__<tool>` and appear alongside ForgeDock's 41 native tools.
 
 ### Reusable Skills (`skills/`)
 
@@ -214,7 +214,7 @@ Place Markdown SOPs or domain playbooks in `<workspace>/skills/<name>/SKILL.md`.
 
 ## Built-in Tools Reference
 
-ForgeDock ships with **40 native tools** across 5 domains. Risk levels: **L0** (read-only), **L1** (workspace write / reversible action), **L2** (high-risk / destructive, gated by HITL approval).
+ForgeDock ships with **41 native tools** across 5 domains. Risk levels: **L0** (read-only), **L1** (workspace write / reversible action), **L2** (high-risk / destructive, gated by HITL approval).
 
 <details open>
 <summary><strong>1. Dev, Filesystem, Git & Async Jobs (10 tools)</strong></summary>
@@ -235,7 +235,7 @@ ForgeDock ships with **40 native tools** across 5 domains. Risk levels: **L0** (
 </details>
 
 <details open>
-<summary><strong>2. Hybrid Desktop GUI Automation — A11y + 0–1000 Visual Fallback (15 tools)</strong></summary>
+<summary><strong>2. Hybrid Desktop GUI Automation — A11y + 0–1000 Visual Fallback (16 tools)</strong></summary>
 
 | Tool | Risk | Description |
 | :--- | :---: | :--- |
@@ -252,7 +252,8 @@ ForgeDock ships with **40 native tools** across 5 domains. Risk levels: **L0** (
 | `desktop_scroll_at` | L1 | Scroll at `0..1000` normalized window coordinates |
 | `desktop_drag` | L1 | Drag between `@snapshot:eN` refs or `0..1000` normalized coordinates |
 | `desktop_input_paste` | L1 | Clipboard-safe text entry (backs up clipboard → pastes `Ctrl/Cmd+V` → optional Enter → restores clipboard) for CJK/IME & custom inputs |
-| `desktop_batch` | L1 | Run up to 12 deterministic desktop actions in one MCP turn with optional final snapshot/screenshot |
+| `desktop_wait_for` | L0 | Poll accessibility tree with exponential backoff until `until_text`, `until_gone`, or `until_frame_changed` |
+| `desktop_batch` | L1 | Run up to 12 deterministic actions + inline `expect_text`/`expect_gone` assertions in one turn; supports `dry_run` preview |
 | `desktop_close_app` | L2 | Close a running desktop application |
 
 </details>

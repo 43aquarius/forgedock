@@ -91,7 +91,7 @@ export const App: React.FC = () => {
         <div className="brand">
           <span className="brand-dot" />
           <strong>ForgeDock</strong>
-          <span className="brand-sub">Runtime Console v0.1.9</span>
+          <span className="brand-sub">Runtime Console v0.1.10</span>
         </div>
 
         <nav className="nav-tabs">

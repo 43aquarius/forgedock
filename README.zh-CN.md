@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/badge/License-MIT-818CF8?style=flat-square)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-F59E0B?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-2DD4BF?style=flat-square)](#快速开始)
-[![Tools](https://img.shields.io/badge/Built--in%20Tools-40%20Native-A855F7?style=flat-square)](#内置-40-个工具全览)
+[![Tools](https://img.shields.io/badge/Built--in%20Tools-41%20Native-A855F7?style=flat-square)](#内置-41-个工具全览)
 
 <p align="center">
   <a href="README.md">English</a> · <strong>简体中文</strong>
@@ -20,7 +20,7 @@
   <a href="#web-运行时控制台">控制台</a> •
   <a href="#接入-ai-客户端">接入 AI</a> •
   <a href="#多节点组网">多节点组网</a> •
-  <a href="#内置-40-个工具全览">40 个内置工具</a> •
+  <a href="#内置-41-个工具全览">41 个内置工具</a> •
   <a href="#常见问题">常见问题</a>
 </p>
 
@@ -60,7 +60,7 @@
 
 1. **第一层 · AI 客户端**：ChatGPT 网页版、Gemini 网页版、Cursor、Claude Desktop 等通过 `/mcp` + Bearer Token 接入。
 2. **第二层 · ForgeDock Hub 控制面**：负责鉴权、L0/L1/L2 安全策略与人工审批、SQLite WAL 审计与异步任务持久化、上游 stdio MCP 代理以及内嵌 Web 控制台（`/ui`）。
-3. **第三层 · 执行节点与 40 个原生工具**：`local` 模式下进程内零延迟执行；`hub + node` 模式下通过反向 WebSocket 安全调度内网/云端多台主机。
+3. **第三层 · 执行节点与 41 个原生工具**：`local` 模式下进程内零延迟执行；`hub + node` 模式下通过反向 WebSocket 安全调度内网/云端多台主机。
 
 ---
 
@@ -78,7 +78,7 @@
 
 ### 1. 下载单文件二进制
 
-前往 [**GitHub Releases**](https://github.com/43aquarius/forgedock/releases/latest) 下载对应系统的统一完整版（已内置全部 40 个工具及原生桌面 GUI 引擎）：
+前往 [**GitHub Releases**](https://github.com/43aquarius/forgedock/releases/latest) 下载对应系统的统一完整版（已内置全部 41 个工具及原生桌面 GUI 引擎）：
 
 | 操作系统 | 下载文件 | 解压 / 运行方式 |
 | :--- | :--- | :--- |
@@ -109,7 +109,7 @@
 启动成功后会立即打印服务地址、PID、二进制路径与数据库位置：
 
 ```text
-ForgeDock v0.1.9 (Local Mode · Embedded Desktop GUI)
+ForgeDock v0.1.10 (Local Mode · Embedded Desktop GUI)
   PID       : 18420
   Binary    : C:\path\to\forgedock.exe
   Workspace : C:\path\to\your\project
@@ -212,7 +212,7 @@ cloudflared tunnel --url http://127.0.0.1:8765
 
 ---
 
-## 内置 40 个工具全览
+## 内置 41 个工具全览
 
 风险分级说明：**L0**（只读自动执行）、**L1**（工作区写入/常规操作并记录审计）、**L2**（高危/破坏性操作，触发 Web 控制台人工审批）。
 
@@ -235,7 +235,7 @@ cloudflared tunnel --url http://127.0.0.1:8765
 </details>
 
 <details open>
-<summary><strong>2. 混合桌面 GUI 操控 — 无障碍树 + 0–1000 视觉兜底（15 个）</strong></summary>
+<summary><strong>2. 混合桌面 GUI 操控 — 无障碍树 + 0–1000 视觉兜底（16 个）</strong></summary>
 
 | 工具名 | 风险 | 说明 |
 | :--- | :---: | :--- |
@@ -252,7 +252,8 @@ cloudflared tunnel --url http://127.0.0.1:8765
 | `desktop_scroll_at` | L1 | 在 `0..1000` 窗口归一化坐标处滚动滚轮 |
 | `desktop_drag` | L1 | 在 `@snapshot:eN` 引用或 `0..1000` 坐标之间拖拽 |
 | `desktop_input_paste` | L1 | 剪贴板无损输入（备份剪贴板 → `Ctrl/Cmd+V` 粘贴 → 可选回车 → 还原剪贴板），解决中文输入法与自绘框输入 |
-| `desktop_batch` | L1 | 单轮批量执行最多 12 步确定性桌面操作，并在结尾可选返回最新快照/截图 |
+| `desktop_wait_for` | L0 | 退避轮询无障碍树，等待指定文字出现（`until_text`）、消失（`until_gone`）或窗口帧变化（`until_frame_changed`） |
+| `desktop_batch` | L1 | 单轮批量执行最多 12 步操作与 `expect_text`/`expect_gone` 写后断言（不符即停）；支持 `dry_run` 干跑预览 |
 | `desktop_close_app` | L2 | 关闭指定桌面应用程序 |
 
 </details>

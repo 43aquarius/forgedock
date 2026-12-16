@@ -67,6 +67,7 @@ impl PolicyEngine {
             | "desktop_snapshot"
             | "desktop_find"
             | "desktop_screenshot"
+            | "desktop_wait_for"
             | "desktop_list_windows"
             | "desktop_list_apps" => RiskLevel::L0,
             "pc_clipboard" => {
@@ -121,7 +122,7 @@ impl PolicyEngine {
                 "artifact_read", "cluster_list_nodes", "skill_list", "skill_load",
                 "ops_sys_info", "ops_docker_ps", "ops_docker_logs",
                 "pc_screenshot", "pc_window_list", "pc_clipboard (read)",
-                "desktop_snapshot", "desktop_find", "desktop_screenshot",
+                "desktop_snapshot", "desktop_find", "desktop_screenshot", "desktop_wait_for",
                 "desktop_list_windows", "desktop_list_apps"
             ],
             "l1_audited": [
@@ -163,6 +164,7 @@ mod tests {
         assert_eq!(engine.evaluate("desktop_snapshot", &json!({})), RiskLevel::L0);
         assert_eq!(engine.evaluate("desktop_find", &json!({})), RiskLevel::L0);
         assert_eq!(engine.evaluate("desktop_screenshot", &json!({})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("desktop_wait_for", &json!({})), RiskLevel::L0);
         assert_eq!(engine.evaluate("desktop_click", &json!({})), RiskLevel::L1);
         assert_eq!(engine.evaluate("desktop_click_at", &json!({})), RiskLevel::L1);
         assert_eq!(engine.evaluate("desktop_scroll_at", &json!({})), RiskLevel::L1);

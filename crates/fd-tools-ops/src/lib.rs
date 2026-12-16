@@ -135,6 +135,7 @@ fn format_docker_error(op: &str, err: bollard::errors::Error) -> anyhow::Error {
         || lower.contains("pipe")
         || lower.contains("connect error")
         || lower.contains("error trying to connect")
+        || lower.contains("client error (connect)")
     {
         anyhow!(
             "[DOCKER_NOT_RUNNING] Failed to {}: local Docker daemon/pipe is not reachable ({}). Start Docker Desktop (Windows/macOS) or run `sudo systemctl start docker` (Linux).",
