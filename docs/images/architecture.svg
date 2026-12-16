@@ -19,7 +19,7 @@
 
   <!-- Header -->
   <text x="36" y="42" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="18" font-weight="700" fill="#F8FAFC">ForgeDock System Architecture</text>
-  <text x="36" y="64" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13" fill="#94A3B8">Single-binary Hub control plane + encrypted reverse WebSocket execution mesh + 33 native tools</text>
+  <text x="36" y="64" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13" fill="#94A3B8">Single-binary Hub control plane + encrypted reverse WebSocket execution mesh + 40 native tools</text>
 
   <!-- LAYER 1: AI CLIENTS -->
   <g transform="translate(36, 86)">
@@ -83,7 +83,7 @@
   <!-- LAYER 3: 33 NATIVE TOOLS ACROSS NODES -->
   <g transform="translate(36, 400)">
     <rect x="0" y="0" width="1128" height="136" rx="12" fill="#0F1C24" stroke="#2DD4BF" stroke-opacity="0.55" stroke-width="1.3"/>
-    <text x="18" y="24" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.8" fill="#2DD4BF">LAYER 3 · EXECUTION NODES &amp; 33 BUILT-IN NATIVE TOOLS (Windows · macOS · Linux)</text>
+    <text x="18" y="24" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.8" fill="#2DD4BF">LAYER 3 · EXECUTION NODES &amp; 40 BUILT-IN NATIVE TOOLS (Windows · macOS · Linux)</text>
 
     <rect x="18" y="38" width="206" height="84" rx="8" fill="#0B1320" stroke="#334155"/>
     <text x="30" y="59" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#38BDF8">Dev &amp; Git (10)</text>
@@ -92,7 +92,7 @@
     <text x="30" y="109" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">git_diff · shell · job_*</text>
 
     <rect x="239" y="38" width="206" height="84" rx="8" fill="#0B1320" stroke="#334155"/>
-    <text x="251" y="59" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#818CF8">Desktop A11y (8)</text>
+    <text x="251" y="59" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#818CF8">Desktop A11y+Vis (15)</text>
     <text x="251" y="77" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">desktop_snapshot (@eN)</text>
     <text x="251" y="93" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">click · type · press</text>
     <text x="251" y="109" font-family="ui-monospace, monospace" font-size="10.5" fill="#CBD5E1">windows · apps · focus</text>

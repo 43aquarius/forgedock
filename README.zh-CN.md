@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/badge/License-MIT-818CF8?style=flat-square)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-F59E0B?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-2DD4BF?style=flat-square)](#快速开始)
-[![Tools](https://img.shields.io/badge/Built--in%20Tools-33%20Native-A855F7?style=flat-square)](#内置-33-个工具全览)
+[![Tools](https://img.shields.io/badge/Built--in%20Tools-40%20Native-A855F7?style=flat-square)](#内置-40-个工具全览)
 
 <p align="center">
   <a href="README.md">English</a> · <strong>简体中文</strong>
@@ -20,7 +20,7 @@
   <a href="#web-运行时控制台">控制台</a> •
   <a href="#接入-ai-客户端">接入 AI</a> •
   <a href="#多节点组网">多节点组网</a> •
-  <a href="#内置-33-个工具全览">33 个内置工具</a> •
+  <a href="#内置-40-个工具全览">40 个内置工具</a> •
   <a href="#常见问题">常见问题</a>
 </p>
 
@@ -44,7 +44,7 @@
 | 能力域 | 核心亮点 |
 | :--- | :--- |
 | **代码、Git 与异步 Shell** | 支持文件读写、精准 diff 补丁（`fs_patch`）、glob/regex 搜索、Git 状态与 diff；`shell_exec` 默认 8 秒同步等待（最高 20 秒），超时自动转后台 `job_id`（配合 `job_poll`/`job_kill`），并内置 300 秒进程树看门狗，彻底避免 MCP 超时卡死与残留进程。 |
-| **原生桌面 GUI 操控（A11y）** | 深度内嵌 `vercel-labs/agent-desktop`（Windows UIA / macOS AX / Linux AT-SPI），直接提取窗口无障碍树并生成 `@snapshot:eN` 语义引用，比纯截图坐标点击更快、更省 Token、更精准；支持 `headed: true` 显式激活聚焦与前台焦点诊断。 |
+| **混合桌面 GUI 操控（A11y + 视觉兜底）** | 深度内嵌 `vercel-labs/agent-desktop`（Windows UIA / macOS AX / Linux AT-SPI），自动检测稀疏/自绘窗口（`tree_status`），支持 `desktop_find` 定向搜索、动作后 1 轮返回快照/截图（`return_snapshot`/`return_screenshot`）、`desktop_batch` 批量连招、0–1000 归一化坐标视觉兜底（`desktop_screenshot`/`click_at`/`scroll_at`/`drag`）及剪贴板无损中文输入（`desktop_input_paste`）。 |
 | **PC 控制与浏览器 CDP** | 屏幕截图、系统剪贴板、打开文件/网址、系统通知、窗口列表与进程结束；`browser_navigate_snapshot` 支持 `auto_launch` 自动拉起独立端口隔离配置目录的 Chrome/Edge 调试实例，不干扰日常主浏览器。 |
 | **运维、Docker 与多节点 Mesh** | 主机资源监控（`ops_sys_info`）、Docker 容器状态/日志/启停（带清晰的守护进程/权限错误分级），以及穿透 NAT 的**反向 WebSocket 组网**（`/ws/node`），一次对话同时调度本地电脑与多台远端 Linux 服务器。 |
 | **上游 MCP 代理与技能库** | 支持 `--mcp-config mcp.json` 挂载任意社区 stdio MCP 服务并统一透传；支持工作区 `skills/` Markdown 技能按需加载（`skill_list` / `skill_load`）。 |
@@ -60,7 +60,7 @@
 
 1. **第一层 · AI 客户端**：ChatGPT 网页版、Gemini 网页版、Cursor、Claude Desktop 等通过 `/mcp` + Bearer Token 接入。
 2. **第二层 · ForgeDock Hub 控制面**：负责鉴权、L0/L1/L2 安全策略与人工审批、SQLite WAL 审计与异步任务持久化、上游 stdio MCP 代理以及内嵌 Web 控制台（`/ui`）。
-3. **第三层 · 执行节点与 33 个原生工具**：`local` 模式下进程内零延迟执行；`hub + node` 模式下通过反向 WebSocket 安全调度内网/云端多台主机。
+3. **第三层 · 执行节点与 40 个原生工具**：`local` 模式下进程内零延迟执行；`hub + node` 模式下通过反向 WebSocket 安全调度内网/云端多台主机。
 
 ---
 
@@ -78,7 +78,7 @@
 
 ### 1. 下载单文件二进制
 
-前往 [**GitHub Releases**](https://github.com/43aquarius/forgedock/releases/latest) 下载对应系统的统一完整版（已内置全部 33 个工具及原生桌面 GUI 引擎）：
+前往 [**GitHub Releases**](https://github.com/43aquarius/forgedock/releases/latest) 下载对应系统的统一完整版（已内置全部 40 个工具及原生桌面 GUI 引擎）：
 
 | 操作系统 | 下载文件 | 解压 / 运行方式 |
 | :--- | :--- | :--- |
@@ -109,7 +109,7 @@
 启动成功后会立即打印服务地址、PID、二进制路径与数据库位置：
 
 ```text
-ForgeDock v0.1.8 (Local Mode · Embedded Desktop GUI)
+ForgeDock v0.1.9 (Local Mode · Embedded Desktop GUI)
   PID       : 18420
   Binary    : C:\path\to\forgedock.exe
   Workspace : C:\path\to\your\project
@@ -212,7 +212,7 @@ cloudflared tunnel --url http://127.0.0.1:8765
 
 ---
 
-## 内置 33 个工具全览
+## 内置 40 个工具全览
 
 风险分级说明：**L0**（只读自动执行）、**L1**（工作区写入/常规操作并记录审计）、**L2**（高危/破坏性操作，触发 Web 控制台人工审批）。
 
@@ -235,17 +235,24 @@ cloudflared tunnel --url http://127.0.0.1:8765
 </details>
 
 <details open>
-<summary><strong>2. 原生桌面 GUI 操控 — 内嵌无障碍树引擎（8 个）</strong></summary>
+<summary><strong>2. 混合桌面 GUI 操控 — 无障碍树 + 0–1000 视觉兜底（15 个）</strong></summary>
 
 | 工具名 | 风险 | 说明 |
 | :--- | :---: | :--- |
 | `desktop_list_windows` | L0 | 列出当前桌面窗口 ID、标题、位置与焦点状态 |
 | `desktop_list_apps` | L0 | 列出正在运行的桌面应用程序 |
-| `desktop_snapshot` | L0 | 抓取目标窗口的无障碍树并生成 `@snapshot:eN` 控件引用 |
+| `desktop_snapshot` | L0 | 抓取目标窗口无障碍树（`@snapshot:eN`），自动标注 `tree_status`（`rich`/`thin`/`empty`） |
+| `desktop_find` | L0 | 按文本、名称、角色或值定向搜索控件，无需倒出整棵树 |
+| `desktop_screenshot` | L0 | 截取指定窗口或显示器画面，附带 `0..1000` 归一化坐标网格元数据 |
 | `desktop_focus_window` | L1 | 激活并将指定窗口置前聚焦 |
-| `desktop_click` | L1 | 点击指定 `@snapshot:eN` 控件，支持 `headed: true` 显式置前模式 |
-| `desktop_type` | L1 | 向目标控件输入文本，支持 `headed: true` |
-| `desktop_press` | L1 | 发送快捷键/按键，附带当前前台焦点窗口诊断与 `headed: true` |
+| `desktop_click` | L1 | 点击 `@snapshot:eN` 控件；支持 `headed` 及 1 轮返回 `return_snapshot`/`return_screenshot` |
+| `desktop_type` | L1 | 向 `@snapshot:eN` 控件输入文本；支持动作后直接返回快照/截图 |
+| `desktop_press` | L1 | 发送快捷键/按键，附带前台焦点诊断、`headed` 及动作后观测 |
+| `desktop_click_at` | L1 | 按 `0..1000` 窗口归一化坐标点击，专治 Electron/Canvas/QQ 等无障碍树稀疏窗口 |
+| `desktop_scroll_at` | L1 | 在 `0..1000` 窗口归一化坐标处滚动滚轮 |
+| `desktop_drag` | L1 | 在 `@snapshot:eN` 引用或 `0..1000` 坐标之间拖拽 |
+| `desktop_input_paste` | L1 | 剪贴板无损输入（备份剪贴板 → `Ctrl/Cmd+V` 粘贴 → 可选回车 → 还原剪贴板），解决中文输入法与自绘框输入 |
+| `desktop_batch` | L1 | 单轮批量执行最多 12 步确定性桌面操作，并在结尾可选返回最新快照/截图 |
 | `desktop_close_app` | L2 | 关闭指定桌面应用程序 |
 
 </details>

@@ -65,6 +65,8 @@ impl PolicyEngine {
             | "pc_screenshot"
             | "pc_window_list"
             | "desktop_snapshot"
+            | "desktop_find"
+            | "desktop_screenshot"
             | "desktop_list_windows"
             | "desktop_list_apps" => RiskLevel::L0,
             "pc_clipboard" => {
@@ -82,6 +84,11 @@ impl PolicyEngine {
             | "desktop_click"
             | "desktop_type"
             | "desktop_press"
+            | "desktop_click_at"
+            | "desktop_scroll_at"
+            | "desktop_drag"
+            | "desktop_input_paste"
+            | "desktop_batch"
             | "desktop_focus_window" => RiskLevel::L1,
             "fs_delete"
             | "pc_process_kill"
@@ -114,12 +121,15 @@ impl PolicyEngine {
                 "artifact_read", "cluster_list_nodes", "skill_list", "skill_load",
                 "ops_sys_info", "ops_docker_ps", "ops_docker_logs",
                 "pc_screenshot", "pc_window_list", "pc_clipboard (read)",
-                "desktop_snapshot", "desktop_list_windows", "desktop_list_apps"
+                "desktop_snapshot", "desktop_find", "desktop_screenshot",
+                "desktop_list_windows", "desktop_list_apps"
             ],
             "l1_audited": [
                 "fs_write", "fs_patch", "job_kill", "browser_navigate_snapshot",
                 "pc_clipboard (write)", "pc_open", "pc_notify",
                 "desktop_click", "desktop_type", "desktop_press", "desktop_focus_window",
+                "desktop_click_at", "desktop_scroll_at", "desktop_drag",
+                "desktop_input_paste", "desktop_batch",
                 "shell_exec (safe commands)", "ops_docker_action (start/restart)",
                 "mcp__* (upstream tools)"
             ],
@@ -151,7 +161,14 @@ mod tests {
         assert_eq!(engine.evaluate("pc_clipboard", &json!({"action": "write"})), RiskLevel::L1);
         assert_eq!(engine.evaluate("pc_process_kill", &json!({"pid": 123})), RiskLevel::L2);
         assert_eq!(engine.evaluate("desktop_snapshot", &json!({})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("desktop_find", &json!({})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("desktop_screenshot", &json!({})), RiskLevel::L0);
         assert_eq!(engine.evaluate("desktop_click", &json!({})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("desktop_click_at", &json!({})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("desktop_scroll_at", &json!({})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("desktop_drag", &json!({})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("desktop_input_paste", &json!({})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("desktop_batch", &json!({})), RiskLevel::L1);
         assert_eq!(engine.evaluate("desktop_close_app", &json!({})), RiskLevel::L2);
         assert_eq!(engine.evaluate("mcp__agent_desktop__close_app", &json!({})), RiskLevel::L2);
         assert_eq!(engine.evaluate("mcp__agent_desktop__snapshot", &json!({})), RiskLevel::L1);

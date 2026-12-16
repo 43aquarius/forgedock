@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/badge/License-MIT-818CF8?style=flat-square)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-F59E0B?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-2DD4BF?style=flat-square)](#quick-start)
-[![Tools](https://img.shields.io/badge/Built--in%20Tools-33%20Native-A855F7?style=flat-square)](#built-in-tools-reference)
+[![Tools](https://img.shields.io/badge/Built--in%20Tools-40%20Native-A855F7?style=flat-square)](#built-in-tools-reference)
 
 <p align="center">
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
@@ -20,7 +20,7 @@
   <a href="#web-runtime-console">Console</a> •
   <a href="#connect-ai-clients">Connect AI Clients</a> •
   <a href="#multi-node-mesh">Multi-Node Mesh</a> •
-  <a href="#built-in-tools-reference">33 Tools</a> •
+  <a href="#built-in-tools-reference">40 Tools</a> •
   <a href="#faq--troubleshooting">FAQ</a>
 </p>
 
@@ -44,7 +44,7 @@ Unlike cloud-only sandboxes or API-key-hungry CLI wrappers:
 | Capability | Highlights |
 | :--- | :--- |
 | **Code, Git & Async Shell** | Read, write, unified-diff patch, glob, regex grep, Git status/diff, and `shell_exec` with automatic 8s→async job handoff (`job_poll` / `job_kill`) and a 300s process-tree watchdog—no MCP timeouts or zombie processes. |
-| **Native Desktop GUI (A11y)** | Embedded `vercel-labs/agent-desktop` engine (Windows UIA / macOS AX / Linux AT-SPI). Snapshots native windows into structured `@snapshot:eN` elements—faster, cheaper, and far more accurate than raw pixel clicking—with explicit `headed` focus control. |
+| **Hybrid Desktop GUI (A11y + Visual)** | Embedded `vercel-labs/agent-desktop` engine (Windows UIA / macOS AX / Linux AT-SPI) with automatic `tree_status` (`rich`/`thin`/`empty`) detection, targeted `desktop_find`, 1-turn `return_snapshot`/`return_screenshot` & `desktop_batch`, 0–1000 visual coordinate fallback (`desktop_screenshot`/`click_at`/`scroll_at`/`drag`) for Electron/Canvas apps, and clipboard-safe `desktop_input_paste` for CJK/IME. |
 | **PC & Browser Automation** | Screenshots, system clipboard, app/URL launching, desktop notifications, window/process management, plus Chrome/Edge **CDP** navigation & DOM snapshots with `auto_launch` and isolated per-port profiles. |
 | **Ops, Docker & Multi-Node Mesh** | Host telemetry (`ops_sys_info`), Docker container listing/logs/actions with clear daemon diagnostics, and an outbound **Reverse WebSocket Mesh** (`/ws/node`) that links NAT-behind workstations and Linux servers to a single Hub. |
 | **Upstream MCP Proxy & Skills** | Mount any third-party stdio MCP server (`--mcp-config mcp.json`) behind ForgeDock's single HTTPS endpoint, and expose reusable Markdown playbooks via `skill_list` / `skill_load`. |
@@ -78,7 +78,7 @@ Open `http://127.0.0.1:8765/ui` in your browser while ForgeDock is running to in
 
 ### 1. Download the Binary
 
-Grab the latest unified release from [**GitHub Releases**](https://github.com/43aquarius/forgedock/releases/latest) (all 33 built-in tools + embedded desktop GUI engine included out of the box):
+Grab the latest unified release from [**GitHub Releases**](https://github.com/43aquarius/forgedock/releases/latest) (all 40 built-in tools + embedded desktop GUI engine included out of the box):
 
 | Platform | Asset | Install / Run |
 | :--- | :--- | :--- |
@@ -109,7 +109,7 @@ Point `--workspace` to the project folder you want the AI to work in and set a s
 Once started, ForgeDock prints its diagnostic banner with endpoints, PID, binary path, and SQLite database path:
 
 ```text
-ForgeDock v0.1.8 (Local Mode · Embedded Desktop GUI)
+ForgeDock v0.1.9 (Local Mode · Embedded Desktop GUI)
   PID       : 18420
   Binary    : /path/to/forgedock
   Workspace : /path/to/your/project
@@ -204,7 +204,7 @@ Already use community stdio MCP servers (GitHub, Postgres, Playwright, Fetch, et
 }
 ```
 
-Start ForgeDock with `--mcp-config mcp.json`. Proxied tools are automatically namespaced as `mcp_<server>__<tool>` and appear alongside ForgeDock's 33 native tools.
+Start ForgeDock with `--mcp-config mcp.json`. Proxied tools are automatically namespaced as `mcp_<server>__<tool>` and appear alongside ForgeDock's 40 native tools.
 
 ### Reusable Skills (`skills/`)
 
@@ -214,7 +214,7 @@ Place Markdown SOPs or domain playbooks in `<workspace>/skills/<name>/SKILL.md`.
 
 ## Built-in Tools Reference
 
-ForgeDock ships with **33 native tools** across 5 domains. Risk levels: **L0** (read-only), **L1** (workspace write / reversible action), **L2** (high-risk / destructive, gated by HITL approval).
+ForgeDock ships with **40 native tools** across 5 domains. Risk levels: **L0** (read-only), **L1** (workspace write / reversible action), **L2** (high-risk / destructive, gated by HITL approval).
 
 <details open>
 <summary><strong>1. Dev, Filesystem, Git & Async Jobs (10 tools)</strong></summary>
@@ -235,17 +235,24 @@ ForgeDock ships with **33 native tools** across 5 domains. Risk levels: **L0** (
 </details>
 
 <details open>
-<summary><strong>2. Native Desktop GUI Automation — Embedded A11y Engine (8 tools)</strong></summary>
+<summary><strong>2. Hybrid Desktop GUI Automation — A11y + 0–1000 Visual Fallback (15 tools)</strong></summary>
 
 | Tool | Risk | Description |
 | :--- | :---: | :--- |
 | `desktop_list_windows` | L0 | List open OS windows with IDs, titles, bounds, and focus state |
 | `desktop_list_apps` | L0 | List running desktop applications |
-| `desktop_snapshot` | L0 | Capture structured OS Accessibility Tree (`@snapshot:eN` element refs) |
+| `desktop_snapshot` | L0 | Capture OS Accessibility Tree (`@snapshot:eN`) with automatic `tree_status` (`rich`/`thin`/`empty`) detection |
+| `desktop_find` | L0 | Search elements by text, name, role, value, or native ID without dumping the full tree |
+| `desktop_screenshot` | L0 | Capture a target window or display PNG with `0..1000` coordinate grid metadata |
 | `desktop_focus_window` | L1 | Bring a target window to the foreground |
-| `desktop_click` | L1 | Click an accessibility element ref (`@snapshot:eN`), supports `headed: true` |
-| `desktop_type` | L1 | Type text into a focused or referenced element, supports `headed: true` |
-| `desktop_press` | L1 | Send keyboard shortcuts/keys with focused-window diagnostics & `headed: true` |
+| `desktop_click` | L1 | Click an `@snapshot:eN` element; supports `headed`, `return_snapshot`, and `return_screenshot` |
+| `desktop_type` | L1 | Type text into an `@snapshot:eN` element; supports 1-turn post-action observation |
+| `desktop_press` | L1 | Send keyboard shortcuts with focused-window diagnostics, `headed`, and post-action observation |
+| `desktop_click_at` | L1 | Visual fallback click at `0..1000` normalized window coordinates (Electron/Canvas/thin-tree apps) |
+| `desktop_scroll_at` | L1 | Scroll at `0..1000` normalized window coordinates |
+| `desktop_drag` | L1 | Drag between `@snapshot:eN` refs or `0..1000` normalized coordinates |
+| `desktop_input_paste` | L1 | Clipboard-safe text entry (backs up clipboard → pastes `Ctrl/Cmd+V` → optional Enter → restores clipboard) for CJK/IME & custom inputs |
+| `desktop_batch` | L1 | Run up to 12 deterministic desktop actions in one MCP turn with optional final snapshot/screenshot |
 | `desktop_close_app` | L2 | Close a running desktop application |
 
 </details>

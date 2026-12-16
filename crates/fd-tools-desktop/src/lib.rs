@@ -1,5 +1,5 @@
 use anyhow::{bail, Result};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 pub const fn is_embedded() -> bool {
     cfg!(feature = "embedded")
@@ -25,11 +25,10 @@ pub fn init_desktop_runtime() -> Result<()> {
 pub fn desktop_tool_schemas() -> Vec<Value> {
     #[cfg(feature = "embedded")]
     {
-        use serde_json::json;
         vec![
             json!({
                 "name": "desktop_snapshot",
-                "description": "Read the OS accessibility tree of a desktop application window and return interactive elements with @snapshot:eN refs.",
+                "description": "Read the OS accessibility tree of a desktop application window and return interactive elements with @snapshot:eN refs. Automatically detects sparse/Electron/Canvas windows (tree_status: 'rich' | 'thin' | 'empty') and recommends visual fallback when needed.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -40,19 +39,49 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "compact": { "type": "boolean", "default": true },
                         "skeleton": { "type": "boolean", "default": false },
                         "max_depth": { "type": "integer", "default": 8, "minimum": 1, "maximum": 20 },
-                        "root_ref": { "type": "string", "description": "Optional @snapshot:eN ref to drill into" }
+                        "root_ref": { "type": "string", "description": "Optional @snapshot:eN ref to drill into" },
+                        "timeout_ms": { "type": "integer" }
+                    }
+                }
+            }),
+            json!({
+                "name": "desktop_find",
+                "description": "Search accessibility elements by text, name, role, value, description, or native_id without dumping the entire window tree.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "node": { "type": "string" },
+                        "app": { "type": "string", "description": "Application name" },
+                        "window_id": { "type": "string", "description": "Specific window ID" },
+                        "root_ref": { "type": "string", "description": "Optional @snapshot:eN subtree root" },
+                        "text": { "type": "string", "description": "Match text across name/value/description" },
+                        "name": { "type": "string", "description": "Match accessibility name" },
+                        "role": { "type": "string", "description": "Match accessibility role (e.g. 'button', 'textfield')" },
+                        "value": { "type": "string", "description": "Match element value" },
+                        "description": { "type": "string", "description": "Match accessibility description" },
+                        "native_id": { "type": "string", "description": "Match native automation ID" },
+                        "exact": { "type": "boolean", "default": false },
+                        "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 100 },
+                        "first": { "type": "boolean", "default": false },
+                        "count": { "type": "boolean", "default": false },
+                        "timeout_ms": { "type": "integer" }
                     }
                 }
             }),
             json!({
                 "name": "desktop_click",
-                "description": "Click a desktop UI element identified by its @snapshot:eN ref from desktop_snapshot.",
+                "description": "Click a desktop UI element identified by its @snapshot:eN ref from desktop_snapshot. Set return_snapshot=true or return_screenshot=true to observe the updated window in the same turn.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "node": { "type": "string" },
                         "ref_id": { "type": "string", "description": "Element ref e.g. '@s8f3k2p9:e8'" },
-                        "headed": { "type": "boolean", "default": false, "description": "Bring window to foreground before clicking if background click is unsupported" },
+                        "headed": { "type": "boolean", "default": false, "description": "Bring window to foreground before clicking" },
+                        "return_snapshot": { "type": "boolean", "default": false, "description": "Wait briefly and return a fresh accessibility snapshot in the same call" },
+                        "return_screenshot": { "type": "boolean", "default": false, "description": "Wait briefly and return a fresh window screenshot in the same call" },
+                        "post_action_wait_ms": { "type": "integer", "default": 350, "minimum": 0, "maximum": 5000 },
+                        "app": { "type": "string", "description": "Optional app name for post-action snapshot/screenshot" },
+                        "window_id": { "type": "string", "description": "Optional window_id for post-action snapshot/screenshot" },
                         "timeout_ms": { "type": "integer" }
                     },
                     "required": ["ref_id"]
@@ -60,7 +89,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
             }),
             json!({
                 "name": "desktop_type",
-                "description": "Type text into a desktop UI element identified by its @snapshot:eN ref.",
+                "description": "Type text into a desktop UI element identified by its @snapshot:eN ref. Supports return_snapshot/return_screenshot for 1-turn action+observation.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -68,6 +97,11 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "ref_id": { "type": "string" },
                         "text": { "type": "string" },
                         "headed": { "type": "boolean", "default": false, "description": "Bring window to foreground before typing" },
+                        "return_snapshot": { "type": "boolean", "default": false },
+                        "return_screenshot": { "type": "boolean", "default": false },
+                        "post_action_wait_ms": { "type": "integer", "default": 350, "minimum": 0, "maximum": 5000 },
+                        "app": { "type": "string" },
+                        "window_id": { "type": "string" },
                         "timeout_ms": { "type": "integer" }
                     },
                     "required": ["ref_id", "text"]
@@ -84,14 +118,163 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "app": { "type": "string" },
                         "window_id": { "type": "string" },
                         "headed": { "type": "boolean", "default": false, "description": "Activate and focus the target window before sending the key combo" },
-                        "force": { "type": "boolean", "default": false }
+                        "force": { "type": "boolean", "default": false },
+                        "return_snapshot": { "type": "boolean", "default": false },
+                        "return_screenshot": { "type": "boolean", "default": false },
+                        "post_action_wait_ms": { "type": "integer", "default": 350, "minimum": 0, "maximum": 5000 }
                     },
                     "required": ["combo"]
                 }
             }),
             json!({
+                "name": "desktop_screenshot",
+                "description": "Capture a screenshot of a specific desktop window (by app or window_id) or display (by screen index) for visual fallback on Electron/Canvas/thin-tree apps. Returns PNG base64 (or saves to output_path) plus window bounds and 0..1000 normalized coordinate metadata.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "node": { "type": "string" },
+                        "app": { "type": "string", "description": "Target application name" },
+                        "window_id": { "type": "string", "description": "Target window ID" },
+                        "screen": { "type": "integer", "minimum": 0, "description": "Optional display index (cannot combine with app/window_id)" },
+                        "output_path": { "type": "string", "description": "Optional file path to save PNG instead of returning base64" }
+                    }
+                }
+            }),
+            json!({
+                "name": "desktop_click_at",
+                "description": "Visual coordinate fallback click using 0..1000 normalized coordinates relative to a target window (or display). Ideal when desktop_snapshot returns tree_status='thin' or 'empty' (Electron, QQ, Canvas, games).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "node": { "type": "string" },
+                        "x": { "type": "number", "minimum": 0, "maximum": 1000, "description": "Horizontal coordinate in 0..1000 grid relative to target window/display" },
+                        "y": { "type": "number", "minimum": 0, "maximum": 1000, "description": "Vertical coordinate in 0..1000 grid relative to target window/display" },
+                        "app": { "type": "string", "description": "Target application name" },
+                        "window_id": { "type": "string", "description": "Target window ID" },
+                        "screen": { "type": "integer", "minimum": 0, "description": "Display index if clicking on screen rather than a window" },
+                        "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
+                        "count": { "type": "integer", "default": 1, "minimum": 1, "maximum": 3 },
+                        "modifiers": { "type": "array", "items": { "type": "string", "enum": ["shift", "ctrl", "alt", "meta", "cmd"] } },
+                        "headed": { "type": "boolean", "default": true, "description": "Focus/raise target window before clicking (default true)" },
+                        "return_screenshot": { "type": "boolean", "default": false, "description": "Return updated window screenshot after clicking" },
+                        "return_snapshot": { "type": "boolean", "default": false },
+                        "post_action_wait_ms": { "type": "integer", "default": 500, "minimum": 0, "maximum": 5000 }
+                    },
+                    "required": ["x", "y"]
+                }
+            }),
+            json!({
+                "name": "desktop_scroll_at",
+                "description": "Scroll at a 0..1000 normalized coordinate inside a target window or display.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "node": { "type": "string" },
+                        "x": { "type": "number", "minimum": 0, "maximum": 1000 },
+                        "y": { "type": "number", "minimum": 0, "maximum": 1000 },
+                        "direction": { "type": "string", "enum": ["up", "down", "left", "right"], "default": "down" },
+                        "amount": { "type": "integer", "default": 3, "minimum": 1, "maximum": 20 },
+                        "app": { "type": "string" },
+                        "window_id": { "type": "string" },
+                        "screen": { "type": "integer", "minimum": 0 },
+                        "headed": { "type": "boolean", "default": true },
+                        "return_screenshot": { "type": "boolean", "default": false },
+                        "return_snapshot": { "type": "boolean", "default": false },
+                        "post_action_wait_ms": { "type": "integer", "default": 400, "minimum": 0, "maximum": 5000 }
+                    },
+                    "required": ["x", "y"]
+                }
+            }),
+            json!({
+                "name": "desktop_drag",
+                "description": "Drag from a start element/0..1000 coordinate to an end element/0..1000 coordinate on a target window or display.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "node": { "type": "string" },
+                        "from_ref": { "type": "string", "description": "Optional @snapshot:eN start ref" },
+                        "from_x": { "type": "number", "minimum": 0, "maximum": 1000 },
+                        "from_y": { "type": "number", "minimum": 0, "maximum": 1000 },
+                        "to_ref": { "type": "string", "description": "Optional @snapshot:eN end ref" },
+                        "to_x": { "type": "number", "minimum": 0, "maximum": 1000 },
+                        "to_y": { "type": "number", "minimum": 0, "maximum": 1000 },
+                        "app": { "type": "string" },
+                        "window_id": { "type": "string" },
+                        "screen": { "type": "integer", "minimum": 0 },
+                        "duration_ms": { "type": "integer", "minimum": 50, "maximum": 5000 },
+                        "headed": { "type": "boolean", "default": true },
+                        "return_screenshot": { "type": "boolean", "default": false },
+                        "return_snapshot": { "type": "boolean", "default": false },
+                        "post_action_wait_ms": { "type": "integer", "default": 500, "minimum": 0, "maximum": 5000 }
+                    }
+                }
+            }),
+            json!({
+                "name": "desktop_input_paste",
+                "description": "Clipboard-safe text input for CJK/IME, Electron, or custom-rendered fields where desktop_type fails. Optionally clicks (x,y) or ref_id first, backs up the current clipboard text, pastes via Ctrl+V/Cmd+V, optionally submits with Enter, and restores the original clipboard.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "node": { "type": "string" },
+                        "text": { "type": "string", "description": "Text to paste into the focused input" },
+                        "app": { "type": "string", "description": "Target application name" },
+                        "window_id": { "type": "string", "description": "Target window ID" },
+                        "ref_id": { "type": "string", "description": "Optional @snapshot:eN ref to click before pasting" },
+                        "x": { "type": "number", "minimum": 0, "maximum": 1000, "description": "Optional 0..1000 x coordinate to click before pasting" },
+                        "y": { "type": "number", "minimum": 0, "maximum": 1000, "description": "Optional 0..1000 y coordinate to click before pasting" },
+                        "replace": { "type": "boolean", "default": false, "description": "Select all (Ctrl+A/Cmd+A) before pasting" },
+                        "submit": { "type": "boolean", "default": false, "description": "Press Enter after pasting" },
+                        "return_screenshot": { "type": "boolean", "default": false },
+                        "return_snapshot": { "type": "boolean", "default": false },
+                        "post_action_wait_ms": { "type": "integer", "default": 450, "minimum": 0, "maximum": 5000 }
+                    },
+                    "required": ["text"]
+                }
+            }),
+            json!({
+                "name": "desktop_batch",
+                "description": "Execute a deterministic sequence of up to 12 desktop actions in a single MCP turn (focus_window, click, click_at, type, input_paste, press, scroll_at, wait) and optionally return a final snapshot or screenshot.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "node": { "type": "string" },
+                        "app": { "type": "string", "description": "Default app name inherited by steps" },
+                        "window_id": { "type": "string", "description": "Default window_id inherited by steps" },
+                        "headed": { "type": "boolean", "default": false },
+                        "steps": {
+                            "type": "array",
+                            "maxItems": 12,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "action": { "type": "string", "enum": ["focus_window", "click", "click_at", "type", "input_paste", "press", "scroll_at", "wait"] },
+                                    "ref_id": { "type": "string" },
+                                    "text": { "type": "string" },
+                                    "combo": { "type": "string" },
+                                    "x": { "type": "number" },
+                                    "y": { "type": "number" },
+                                    "button": { "type": "string" },
+                                    "count": { "type": "integer" },
+                                    "direction": { "type": "string" },
+                                    "amount": { "type": "integer" },
+                                    "replace": { "type": "boolean" },
+                                    "submit": { "type": "boolean" },
+                                    "headed": { "type": "boolean" },
+                                    "ms": { "type": "integer", "minimum": 0, "maximum": 5000 }
+                                },
+                                "required": ["action"]
+                            }
+                        },
+                        "return_snapshot": { "type": "boolean", "default": false },
+                        "return_screenshot": { "type": "boolean", "default": false },
+                        "post_action_wait_ms": { "type": "integer", "default": 350, "minimum": 0, "maximum": 5000 }
+                    },
+                    "required": ["steps"]
+                }
+            }),
+            json!({
                 "name": "desktop_list_windows",
-                "description": "List accessible desktop windows with window IDs, app names, and titles.",
+                "description": "List accessible desktop windows with window IDs, app names, bounds, and titles.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -150,9 +333,16 @@ pub fn is_desktop_tool(name: &str) -> bool {
     matches!(
         name,
         "desktop_snapshot"
+            | "desktop_find"
             | "desktop_click"
             | "desktop_type"
             | "desktop_press"
+            | "desktop_screenshot"
+            | "desktop_click_at"
+            | "desktop_scroll_at"
+            | "desktop_drag"
+            | "desktop_input_paste"
+            | "desktop_batch"
             | "desktop_list_windows"
             | "desktop_list_apps"
             | "desktop_focus_window"
@@ -173,9 +363,86 @@ pub async fn exec_desktop_tool(tool: &str, args: &Value) -> Result<String> {
     {
         let _ = args;
         bail!(
-            "Tool '{}' requires ForgeDock Full build (embedded-desktop) or mounting `agent-desktop mcp` via `--enable-desktop`.",
+            "Tool '{}' requires ForgeDock embedded-desktop feature.",
             tool
         )
+    }
+}
+
+/// Map a 0..1000 normalized coordinate pair onto a bounding box `(x, y, width, height)`.
+pub fn map_normalized_point(
+    origin_x: f64,
+    origin_y: f64,
+    width: f64,
+    height: f64,
+    nx: f64,
+    ny: f64,
+) -> (f64, f64) {
+    let cx = nx.clamp(0.0, 1000.0) / 1000.0;
+    let cy = ny.clamp(0.0, 1000.0) / 1000.0;
+    (origin_x + width * cx, origin_y + height * cy)
+}
+
+/// Count addressable `@...:eN` element references inside a snapshot JSON payload.
+pub fn count_snapshot_refs(val: &Value) -> usize {
+    fn walk(v: &Value, count: &mut usize) {
+        match v {
+            Value::Object(map) => {
+                for child in map.values() {
+                    walk(child, count);
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    walk(item, count);
+                }
+            }
+            Value::String(s) => {
+                // Also count text-formatted `@sXXXX:eN` tokens in compact tree strings.
+                let bytes = s.as_bytes();
+                let mut i = 0;
+                while i + 3 < bytes.len() {
+                    if bytes[i] == b'@' {
+                        if let Some(colon_off) = s[i + 1..].find(":e") {
+                            if colon_off > 0 && colon_off <= 16 {
+                                *count += 1;
+                                i += colon_off + 3;
+                                continue;
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut n = 0;
+    walk(val, &mut n);
+    n
+}
+
+/// Annotate a `desktop_snapshot` JSON payload with `element_count`, `tree_status`, and a visual fallback hint when sparse.
+pub fn annotate_snapshot_density(val: &mut Value) {
+    let count = count_snapshot_refs(val);
+    let status = if count == 0 {
+        "empty"
+    } else if count <= 2 {
+        "thin"
+    } else {
+        "rich"
+    };
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("element_count".into(), json!(count));
+        obj.insert("tree_status".into(), json!(status));
+        if status != "rich" {
+            obj.insert(
+                "hint".into(),
+                json!(
+                    "Accessibility tree is sparse or empty (common in Electron/Canvas/custom-rendered windows). Use desktop_screenshot with the same app/window_id, then act via desktop_click_at / desktop_scroll_at / desktop_drag (0..1000 grid) and desktop_input_paste."
+                ),
+            );
+        }
     }
 }
 
@@ -192,24 +459,781 @@ fn describe_focused_window(adapter: &dyn agent_desktop_core::adapter::PlatformAd
 }
 
 #[cfg(feature = "embedded")]
-fn exec_embedded_sync(tool: &str, args: &Value) -> Result<String> {
+fn parse_mouse_button(s: Option<&str>) -> agent_desktop_core::MouseButton {
+    match s.unwrap_or("left").to_ascii_lowercase().as_str() {
+        "right" => agent_desktop_core::MouseButton::Right,
+        "middle" => agent_desktop_core::MouseButton::Middle,
+        _ => agent_desktop_core::MouseButton::Left,
+    }
+}
+
+#[cfg(feature = "embedded")]
+fn parse_modifiers(val: Option<&Value>) -> Vec<agent_desktop_core::Modifier> {
+    let Some(arr) = val.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|v| v.as_str())
+        .filter_map(|s| match s.to_ascii_lowercase().as_str() {
+            "shift" => Some(agent_desktop_core::Modifier::Shift),
+            "ctrl" | "control" => Some(agent_desktop_core::Modifier::Ctrl),
+            "alt" | "option" => Some(agent_desktop_core::Modifier::Alt),
+            "meta" | "cmd" | "command" | "super" => Some(agent_desktop_core::Modifier::Meta),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(feature = "embedded")]
+fn resolve_target_rect(
+    adapter: &dyn agent_desktop_core::adapter::PlatformAdapter,
+    app: Option<&str>,
+    window_id: Option<&str>,
+    screen: Option<usize>,
+) -> Result<(agent_desktop_core::Rect, Option<agent_desktop_core::WindowInfo>)> {
+    let deadline = agent_desktop_core::Deadline::standard()
+        .map_err(|e| anyhow::anyhow!("{}", e))?;
+
+    if let Some(wid) = window_id {
+        if let Some(win) = adapter
+            .window_by_id(wid, deadline)
+            .map_err(|e| anyhow::anyhow!("{}", e))?
+        {
+            if let Some(bounds) = win.bounds {
+                return Ok((bounds, Some(win)));
+            }
+            bail!("Window '{}' has no reported screen bounds", wid);
+        }
+        bail!("Window '{}' not found", wid);
+    }
+
+    if let Some(app_name) = app {
+        let filter = agent_desktop_core::WindowFilter {
+            focused_only: false,
+            app: Some(app_name.to_string()),
+        };
+        let windows = adapter
+            .list_windows(&filter, deadline)
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        if let Some(win) = windows
+            .into_iter()
+            .find(|w| w.bounds.is_some_and(|b| b.width > 0.0 && b.height > 0.0))
+        {
+            let bounds = win.bounds.unwrap();
+            return Ok((bounds, Some(win)));
+        }
+        bail!("No visible window with bounds found for app '{}'", app_name);
+    }
+
+    if screen.is_none() {
+        if let Ok(Some(win)) = adapter.focused_window(deadline) {
+            if let Some(bounds) = win.bounds {
+                if bounds.width > 0.0 && bounds.height > 0.0 {
+                    return Ok((bounds, Some(win)));
+                }
+            }
+        }
+    }
+
+    let displays = adapter
+        .list_displays(deadline)
+        .map_err(|e| anyhow::anyhow!("{}", e))?;
+    let idx = screen.unwrap_or_else(|| {
+        displays
+            .iter()
+            .position(|d| d.is_primary)
+            .unwrap_or(0)
+    });
+    let disp = displays
+        .get(idx)
+        .ok_or_else(|| anyhow::anyhow!("Display index {} out of range ({} available)", idx, displays.len()))?;
+    Ok((disp.bounds, None))
+}
+
+#[cfg(feature = "embedded")]
+fn focus_if_requested(
+    adapter: &dyn agent_desktop_core::adapter::PlatformAdapter,
+    app: Option<&str>,
+    window_id: Option<&str>,
+    headed: bool,
+) {
+    if !headed || (app.is_none() && window_id.is_none()) {
+        return;
+    }
+    let _ = agent_desktop_core::commands::focus_window::execute(
+        agent_desktop_core::commands::focus_window::FocusWindowArgs {
+            window_id: window_id.map(String::from),
+            app: app.map(String::from),
+            title: None,
+        },
+        adapter,
+        agent_desktop_core::InteractionPolicy::headed(),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(80));
+}
+
+#[cfg(feature = "embedded")]
+fn attach_post_action_observation(
+    mut result: Value,
+    args: &Value,
+    adapter: &dyn agent_desktop_core::adapter::PlatformAdapter,
+    ctx: &agent_desktop_core::context::CommandContext,
+    default_wait_ms: u64,
+) -> Value {
+    let want_snap = args
+        .get("return_snapshot")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let want_shot = args
+        .get("return_screenshot")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !want_snap && !want_shot {
+        return result;
+    }
+
+    let wait_ms = args
+        .get("post_action_wait_ms")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(default_wait_ms)
+        .min(5000);
+    if wait_ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+    }
+
+    let app = args.get("app").and_then(|v| v.as_str()).map(String::from);
+    let window_id = args.get("window_id").and_then(|v| v.as_str()).map(String::from);
+    let screen = args.get("screen").and_then(|v| v.as_u64()).map(|n| n as usize);
+
+    if !result.is_object() {
+        result = json!({ "action_result": result });
+    }
+
+    if want_snap {
+        match agent_desktop_core::commands::snapshot::execute(
+            agent_desktop_core::commands::snapshot::SnapshotArgs {
+                app: app.clone(),
+                window_id: window_id.clone(),
+                max_depth: 8,
+                include_bounds: false,
+                interactive_only: true,
+                compact: true,
+                surface: agent_desktop_core::SnapshotSurface::Window,
+                skeleton: false,
+                root_ref: None,
+                timeout_ms: None,
+                force_electron_a11y: false,
+            },
+            adapter,
+            ctx,
+        ) {
+            Ok(mut snap) => {
+                annotate_snapshot_density(&mut snap);
+                result["post_snapshot"] = snap;
+            }
+            Err(e) => {
+                result["post_snapshot_error"] = json!(format!("[{}] {}", e.code(), e));
+            }
+        }
+    }
+
+    if want_shot {
+        match agent_desktop_core::commands::screenshot::execute(
+            agent_desktop_core::commands::screenshot::ScreenshotArgs {
+                app,
+                window_id,
+                screen,
+                output_path: None,
+            },
+            adapter,
+        ) {
+            Ok(mut shot) => {
+                if let Some(obj) = shot.as_object_mut() {
+                    obj.insert("coord_space".into(), json!("0..1000"));
+                }
+                result["post_screenshot"] = shot;
+            }
+            Err(e) => {
+                result["post_screenshot_error"] = json!(format!("[{}] {}", e.code(), e));
+            }
+        }
+    }
+
+    result
+}
+
+#[cfg(feature = "embedded")]
+fn exec_single_desktop_step(
+    tool: &str,
+    args: &Value,
+    adapter_ref: &dyn agent_desktop_core::adapter::PlatformAdapter,
+    ctx: &agent_desktop_core::context::CommandContext,
+) -> Result<Value> {
     use agent_desktop_core::{
-        adapter::PlatformAdapter,
         commands::{
-            click,
+            click, clipboard_get::{self, ClipboardGetArgs}, clipboard_set::{self, ClipboardSetArgs},
             close_app::{self, CloseAppArgs},
+            drag::{self, DragArgs, DragEndpoint, WaitForScope},
+            find::{self, FindArgs, FindFilterArgs, FindSelectionArgs},
             focus_window::{self, FocusWindowArgs},
             helpers::RefArgs,
             list_apps::{self, ListAppsArgs},
             list_windows::{self, ListWindowsArgs},
+            mouse_click::{self, MouseClickArgs},
+            mouse_wheel::{self, MouseWheelArgs},
             press::{self, PressArgs},
+            screenshot::{self, ScreenshotArgs},
             snapshot::{self, SnapshotArgs},
             type_text::{self, TypeArgs},
         },
-        context::CommandContext,
-        InteractionPolicy, SnapshotSurface,
+        ClipboardFormat, InteractionPolicy, SnapshotSurface,
     };
     use anyhow::Context;
+
+    let app = args.get("app").and_then(|v| v.as_str());
+    let window_id = args.get("window_id").and_then(|v| v.as_str());
+    let screen = args.get("screen").and_then(|v| v.as_u64()).map(|n| n as usize);
+    let headed = args.get("headed").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    let map_err = |err: agent_desktop_core::AppError| -> anyhow::Error {
+        if tool == "desktop_press" {
+            let focused = describe_focused_window(adapter_ref);
+            let has_target = window_id.is_some() || app.is_some();
+            let extra_hint = if !has_target && !headed {
+                "Policy blocks untargeted key presses in headless mode. Pass 'window_id' or 'app' (and optionally 'headed: true' to activate and focus the window)."
+            } else if !headed {
+                "Target window may not hold keyboard focus in background mode. Retry with 'headed: true' alongside 'window_id'/'app' to bring it to foreground and focus before pressing."
+            } else {
+                err.suggestion()
+                    .unwrap_or("Check that the target window is visible and accepts keyboard input.")
+            };
+            return anyhow::anyhow!(
+                "[{}] {} | Current focused window: ({}) | Hint: {}",
+                err.code(),
+                err,
+                focused,
+                extra_hint
+            );
+        }
+        if let Some(suggestion) = err.suggestion() {
+            anyhow::anyhow!("[{}] {} (Hint: {})", err.code(), err, suggestion)
+        } else {
+            anyhow::anyhow!("[{}] {}", err.code(), err)
+        }
+    };
+
+    match tool {
+        "desktop_snapshot" => {
+            let mut val = snapshot::execute(
+                SnapshotArgs {
+                    app: app.map(String::from),
+                    window_id: window_id.map(String::from),
+                    max_depth: args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(8).min(20) as u8,
+                    include_bounds: false,
+                    interactive_only: args.get("interactive_only").and_then(|v| v.as_bool()).unwrap_or(true),
+                    compact: args.get("compact").and_then(|v| v.as_bool()).unwrap_or(true),
+                    surface: SnapshotSurface::Window,
+                    skeleton: args.get("skeleton").and_then(|v| v.as_bool()).unwrap_or(false),
+                    root_ref: args.get("root_ref").and_then(|v| v.as_str()).map(String::from),
+                    timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
+                    force_electron_a11y: false,
+                },
+                adapter_ref,
+                ctx,
+            )
+            .map_err(map_err)?;
+            annotate_snapshot_density(&mut val);
+            Ok(val)
+        }
+        "desktop_find" => find::execute(
+            FindArgs {
+                app: app.map(String::from),
+                window_id: window_id.map(String::from),
+                root: args.get("root_ref").and_then(|v| v.as_str()).map(String::from),
+                surface: SnapshotSurface::Window,
+                filter: FindFilterArgs {
+                    role: args.get("role").and_then(|v| v.as_str()).map(String::from),
+                    name: args.get("name").and_then(|v| v.as_str()).map(String::from),
+                    description: args.get("description").and_then(|v| v.as_str()).map(String::from),
+                    native_id: args.get("native_id").and_then(|v| v.as_str()).map(String::from),
+                    value: args.get("value").and_then(|v| v.as_str()).map(String::from),
+                    text: args.get("text").and_then(|v| v.as_str()).map(String::from),
+                    exact: args.get("exact").and_then(|v| v.as_bool()).unwrap_or(false),
+                },
+                states: Vec::new(),
+                selection: FindSelectionArgs {
+                    count: args.get("count").and_then(|v| v.as_bool()).unwrap_or(false),
+                    first: args.get("first").and_then(|v| v.as_bool()).unwrap_or(false),
+                    last: false,
+                    nth: None,
+                    limit: Some(args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20).min(100) as usize),
+                },
+                timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
+            },
+            adapter_ref,
+            ctx,
+        )
+        .map_err(map_err),
+        "desktop_click" => {
+            let val = click::execute(
+                RefArgs {
+                    ref_id: args["ref_id"].as_str().context("missing 'ref_id'")?.to_string(),
+                    timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
+                },
+                adapter_ref,
+                ctx,
+            )
+            .map_err(map_err)?;
+            Ok(attach_post_action_observation(val, args, adapter_ref, ctx, 350))
+        }
+        "desktop_type" => {
+            let val = type_text::execute(
+                TypeArgs {
+                    ref_id: args["ref_id"].as_str().context("missing 'ref_id'")?.to_string(),
+                    text: args["text"].as_str().context("missing 'text'")?.to_string(),
+                    timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
+                    interval_ms: None,
+                },
+                adapter_ref,
+                ctx,
+            )
+            .map_err(map_err)?;
+            Ok(attach_post_action_observation(val, args, adapter_ref, ctx, 350))
+        }
+        "desktop_press" => {
+            let val = press::execute(
+                PressArgs {
+                    combo: args["combo"].as_str().context("missing 'combo'")?.to_string(),
+                    app: app.map(String::from),
+                    window_id: window_id.map(String::from),
+                    force: args.get("force").and_then(|v| v.as_bool()).unwrap_or(false),
+                },
+                adapter_ref,
+                ctx,
+            )
+            .map_err(map_err)?;
+            Ok(attach_post_action_observation(val, args, adapter_ref, ctx, 350))
+        }
+        "desktop_screenshot" => {
+            let mut val = screenshot::execute(
+                ScreenshotArgs {
+                    app: app.map(String::from),
+                    window_id: window_id.map(String::from),
+                    screen,
+                    output_path: args
+                        .get("output_path")
+                        .and_then(|v| v.as_str())
+                        .map(std::path::PathBuf::from),
+                },
+                adapter_ref,
+            )
+            .map_err(map_err)?;
+            if let Ok((bounds, win)) = resolve_target_rect(adapter_ref, app, window_id, screen) {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("coord_space".into(), json!("0..1000"));
+                    obj.insert(
+                        "target_bounds".into(),
+                        json!({
+                            "x": bounds.x,
+                            "y": bounds.y,
+                            "width": bounds.width,
+                            "height": bounds.height
+                        }),
+                    );
+                    if let Some(w) = win {
+                        obj.insert("window_id".into(), json!(w.id));
+                        obj.insert("app".into(), json!(w.app));
+                        obj.insert("title".into(), json!(w.title));
+                    }
+                }
+            }
+            Ok(val)
+        }
+        "desktop_click_at" => {
+            let nx = args.get("x").and_then(|v| v.as_f64()).context("missing numeric 'x' (0..1000)")?;
+            let ny = args.get("y").and_then(|v| v.as_f64()).context("missing numeric 'y' (0..1000)")?;
+            let vis_headed = args.get("headed").and_then(|v| v.as_bool()).unwrap_or(true);
+            focus_if_requested(adapter_ref, app, window_id, vis_headed);
+            let (bounds, win) = resolve_target_rect(adapter_ref, app, window_id, screen)?;
+            let (abs_x, abs_y) = map_normalized_point(bounds.x, bounds.y, bounds.width, bounds.height, nx, ny);
+            let vis_ctx = agent_desktop_core::context::CommandContext::default().with_headed(true);
+            let mut val = mouse_click::execute(
+                MouseClickArgs {
+                    x: abs_x,
+                    y: abs_y,
+                    button: parse_mouse_button(args.get("button").and_then(|v| v.as_str())),
+                    count: args.get("count").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 3) as u32,
+                    modifiers: parse_modifiers(args.get("modifiers")),
+                    window_id: None,
+                },
+                adapter_ref,
+                &vis_ctx,
+            )
+            .map_err(map_err)?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("normalized_x".into(), json!(nx));
+                obj.insert("normalized_y".into(), json!(ny));
+                if let Some(w) = win {
+                    obj.insert("target_window_id".into(), json!(w.id));
+                }
+            }
+            Ok(attach_post_action_observation(val, args, adapter_ref, &vis_ctx, 500))
+        }
+        "desktop_scroll_at" => {
+            let nx = args.get("x").and_then(|v| v.as_f64()).context("missing numeric 'x' (0..1000)")?;
+            let ny = args.get("y").and_then(|v| v.as_f64()).context("missing numeric 'y' (0..1000)")?;
+            let vis_headed = args.get("headed").and_then(|v| v.as_bool()).unwrap_or(true);
+            focus_if_requested(adapter_ref, app, window_id, vis_headed);
+            let (bounds, _) = resolve_target_rect(adapter_ref, app, window_id, screen)?;
+            let (abs_x, abs_y) = map_normalized_point(bounds.x, bounds.y, bounds.width, bounds.height, nx, ny);
+            let amount = args.get("amount").and_then(|v| v.as_f64()).unwrap_or(3.0).clamp(1.0, 20.0);
+            let (dx, dy) = match args.get("direction").and_then(|v| v.as_str()).unwrap_or("down") {
+                "up" => (0.0, amount),
+                "down" => (0.0, -amount),
+                "left" => (-amount, 0.0),
+                "right" => (amount, 0.0),
+                _ => (0.0, -amount),
+            };
+            let vis_ctx = agent_desktop_core::context::CommandContext::default().with_headed(true);
+            let val = mouse_wheel::execute(
+                MouseWheelArgs {
+                    x: abs_x,
+                    y: abs_y,
+                    dx,
+                    dy,
+                    modifiers: Vec::new(),
+                },
+                adapter_ref,
+                &vis_ctx,
+            )
+            .map_err(map_err)?;
+            Ok(attach_post_action_observation(val, args, adapter_ref, &vis_ctx, 400))
+        }
+        "desktop_drag" => {
+            let vis_headed = args.get("headed").and_then(|v| v.as_bool()).unwrap_or(true);
+            focus_if_requested(adapter_ref, app, window_id, vis_headed);
+            let from_ref = args.get("from_ref").and_then(|v| v.as_str()).map(String::from);
+            let to_ref = args.get("to_ref").and_then(|v| v.as_str()).map(String::from);
+
+            let (from_xy, to_xy) = if from_ref.is_none() || to_ref.is_none() {
+                let (bounds, _) = resolve_target_rect(adapter_ref, app, window_id, screen)?;
+                let f = match (
+                    args.get("from_x").and_then(|v| v.as_f64()),
+                    args.get("from_y").and_then(|v| v.as_f64()),
+                ) {
+                    (Some(nx), Some(ny)) => Some(map_normalized_point(
+                        bounds.x,
+                        bounds.y,
+                        bounds.width,
+                        bounds.height,
+                        nx,
+                        ny,
+                    )),
+                    _ => None,
+                };
+                let t = match (
+                    args.get("to_x").and_then(|v| v.as_f64()),
+                    args.get("to_y").and_then(|v| v.as_f64()),
+                ) {
+                    (Some(nx), Some(ny)) => Some(map_normalized_point(
+                        bounds.x,
+                        bounds.y,
+                        bounds.width,
+                        bounds.height,
+                        nx,
+                        ny,
+                    )),
+                    _ => None,
+                };
+                (f, t)
+            } else {
+                (None, None)
+            };
+
+            let vis_ctx = agent_desktop_core::context::CommandContext::default().with_headed(true);
+            let val = drag::execute(
+                DragArgs {
+                    from: DragEndpoint { ref_id: from_ref, xy: from_xy },
+                    to: DragEndpoint { ref_id: to_ref, xy: to_xy },
+                    duration_ms: args.get("duration_ms").and_then(|v| v.as_u64()),
+                    drop_delay_ms: None,
+                    timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
+                    wait_for_scope: WaitForScope::To,
+                },
+                adapter_ref,
+                &vis_ctx,
+            )
+            .map_err(map_err)?;
+            Ok(attach_post_action_observation(val, args, adapter_ref, &vis_ctx, 500))
+        }
+        "desktop_input_paste" => {
+            let text = args["text"].as_str().context("missing 'text'")?.to_string();
+            let replace = args.get("replace").and_then(|v| v.as_bool()).unwrap_or(false);
+            let submit = args.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
+            let vis_ctx = agent_desktop_core::context::CommandContext::default().with_headed(true);
+
+            // 1. Focus target window / click target field if specified
+            focus_if_requested(adapter_ref, app, window_id, true);
+            if let Some(ref_id) = args.get("ref_id").and_then(|v| v.as_str()) {
+                click::execute(
+                    RefArgs {
+                        ref_id: ref_id.to_string(),
+                        timeout_ms: None,
+                    },
+                    adapter_ref,
+                    &vis_ctx,
+                )
+                .map_err(map_err)?;
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            } else if let (Some(nx), Some(ny)) = (
+                args.get("x").and_then(|v| v.as_f64()),
+                args.get("y").and_then(|v| v.as_f64()),
+            ) {
+                let (bounds, _) = resolve_target_rect(adapter_ref, app, window_id, screen)?;
+                let (abs_x, abs_y) = map_normalized_point(bounds.x, bounds.y, bounds.width, bounds.height, nx, ny);
+                mouse_click::execute(
+                    MouseClickArgs {
+                        x: abs_x,
+                        y: abs_y,
+                        button: agent_desktop_core::MouseButton::Left,
+                        count: 1,
+                        modifiers: Vec::new(),
+                        window_id: None,
+                    },
+                    adapter_ref,
+                    &vis_ctx,
+                )
+                .map_err(map_err)?;
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            }
+
+            // 2. Snapshot current text clipboard
+            let prev_clip: Option<String> = clipboard_get::execute(
+                ClipboardGetArgs {
+                    format: Some(ClipboardFormat::Text),
+                    out: None,
+                },
+                adapter_ref,
+                &vis_ctx,
+            )
+            .ok()
+            .and_then(|v| v.get("text").and_then(|t| t.as_str()).map(String::from));
+
+            // 3. Write text to clipboard
+            clipboard_set::execute(
+                ClipboardSetArgs {
+                    text: Some(text.clone()),
+                    image: None,
+                    file_urls: Vec::new(),
+                },
+                adapter_ref,
+                InteractionPolicy::headed(),
+            )
+            .map_err(map_err)?;
+
+            let select_all_combo = if cfg!(target_os = "macos") { "Cmd+A" } else { "Ctrl+A" };
+            let paste_combo = if cfg!(target_os = "macos") { "Cmd+V" } else { "Ctrl+V" };
+
+            // 4. Optional select-all + paste + optional Enter
+            let paste_res = (|| -> Result<()> {
+                if replace {
+                    press::execute(
+                        PressArgs {
+                            combo: select_all_combo.to_string(),
+                            app: app.map(String::from),
+                            window_id: window_id.map(String::from),
+                            force: false,
+                        },
+                        adapter_ref,
+                        &vis_ctx,
+                    )
+                    .map_err(map_err)?;
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+                press::execute(
+                    PressArgs {
+                        combo: paste_combo.to_string(),
+                        app: app.map(String::from),
+                        window_id: window_id.map(String::from),
+                        force: false,
+                    },
+                    adapter_ref,
+                    &vis_ctx,
+                )
+                .map_err(map_err)?;
+                if submit {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    press::execute(
+                        PressArgs {
+                            combo: "Enter".to_string(),
+                            app: app.map(String::from),
+                            window_id: window_id.map(String::from),
+                            force: false,
+                        },
+                        adapter_ref,
+                        &vis_ctx,
+                    )
+                    .map_err(map_err)?;
+                }
+                Ok(())
+            })();
+
+            // 5. Restore original text clipboard
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let mut restored = false;
+            if let Some(old_text) = prev_clip {
+                restored = clipboard_set::execute(
+                    ClipboardSetArgs {
+                        text: Some(old_text),
+                        image: None,
+                        file_urls: Vec::new(),
+                    },
+                    adapter_ref,
+                    InteractionPolicy::headed(),
+                )
+                .is_ok();
+            }
+
+            paste_res?;
+            let val = json!({
+                "status": "ok",
+                "method": "clipboard_paste",
+                "chars": text.chars().count(),
+                "replace": replace,
+                "submit": submit,
+                "clipboard_restored": restored
+            });
+            Ok(attach_post_action_observation(val, args, adapter_ref, &vis_ctx, 450))
+        }
+        "desktop_batch" => {
+            let steps = args
+                .get("steps")
+                .and_then(|v| v.as_array())
+                .context("missing 'steps' array")?;
+            if steps.is_empty() {
+                bail!("'steps' array must not be empty");
+            }
+            if steps.len() > 12 {
+                bail!("'steps' supports at most 12 actions per batch (got {})", steps.len());
+            }
+
+            let mut step_results = Vec::with_capacity(steps.len());
+            for (idx, step) in steps.iter().enumerate() {
+                let action = step
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .with_context(|| format!("step[{}] missing 'action'", idx))?;
+
+                if action == "wait" {
+                    let ms = step.get("ms").and_then(|v| v.as_u64()).unwrap_or(300).min(5000);
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    step_results.push(json!({ "index": idx, "action": "wait", "ms": ms, "status": "ok" }));
+                    continue;
+                }
+
+                let mut step_args = step.clone();
+                if let Some(obj) = step_args.as_object_mut() {
+                    if !obj.contains_key("app") {
+                        if let Some(a) = app {
+                            obj.insert("app".into(), json!(a));
+                        }
+                    }
+                    if !obj.contains_key("window_id") {
+                        if let Some(w) = window_id {
+                            obj.insert("window_id".into(), json!(w));
+                        }
+                    }
+                    if !obj.contains_key("headed") {
+                        obj.insert("headed".into(), json!(headed));
+                    }
+                    obj.insert("return_snapshot".into(), json!(false));
+                    obj.insert("return_screenshot".into(), json!(false));
+                }
+
+                let sub_tool = match action {
+                    "focus_window" => "desktop_focus_window",
+                    "click" => "desktop_click",
+                    "click_at" => "desktop_click_at",
+                    "type" => "desktop_type",
+                    "input_paste" => "desktop_input_paste",
+                    "press" => "desktop_press",
+                    "scroll_at" => "desktop_scroll_at",
+                    other => bail!("step[{}] unsupported batch action '{}'", idx, other),
+                };
+
+                let step_ctx = agent_desktop_core::context::CommandContext::default()
+                    .with_headed(step_args.get("headed").and_then(|v| v.as_bool()).unwrap_or(headed));
+
+                match exec_single_desktop_step(sub_tool, &step_args, adapter_ref, &step_ctx) {
+                    Ok(res) => step_results.push(json!({
+                        "index": idx,
+                        "action": action,
+                        "status": "ok",
+                        "result": res
+                    })),
+                    Err(e) => {
+                        bail!(
+                            "desktop_batch failed at step[{}] ({}): {} (completed {}/{} steps)",
+                            idx,
+                            action,
+                            e,
+                            idx,
+                            steps.len()
+                        );
+                    }
+                }
+            }
+
+            let val = json!({
+                "status": "ok",
+                "completed_steps": step_results.len(),
+                "steps": step_results
+            });
+            Ok(attach_post_action_observation(val, args, adapter_ref, ctx, 350))
+        }
+        "desktop_list_windows" => list_windows::execute(
+            ListWindowsArgs {
+                app: app.map(String::from),
+                timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
+            },
+            adapter_ref,
+        )
+        .map_err(map_err),
+        "desktop_list_apps" => list_apps::execute(
+            ListAppsArgs {
+                app: app.map(String::from),
+                timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
+            },
+            adapter_ref,
+        )
+        .map_err(map_err),
+        "desktop_focus_window" => focus_window::execute(
+            FocusWindowArgs {
+                window_id: window_id.map(String::from),
+                app: app.map(String::from),
+                title: args.get("title").and_then(|v| v.as_str()).map(String::from),
+            },
+            adapter_ref,
+            InteractionPolicy::headed(),
+        )
+        .map_err(map_err),
+        "desktop_close_app" => close_app::execute(
+            CloseAppArgs {
+                app: args["app"].as_str().context("missing 'app'")?.to_string(),
+                window_id: window_id.map(String::from),
+                force: args.get("force").and_then(|v| v.as_bool()).unwrap_or(false),
+                policy: InteractionPolicy::headless(),
+            },
+            adapter_ref,
+        )
+        .map_err(map_err),
+        other => bail!("Unknown desktop tool: {}", other),
+    }
+}
+
+#[cfg(feature = "embedded")]
+fn exec_embedded_sync(tool: &str, args: &Value) -> Result<String> {
+    use agent_desktop_core::{adapter::PlatformAdapter, context::CommandContext};
 
     // Ensure process-wide COM MTA + DPI + private-file backend are initialized before UIA calls.
     init_desktop_runtime()?;
@@ -225,114 +1249,70 @@ fn exec_embedded_sync(tool: &str, args: &Value) -> Result<String> {
     let ctx = CommandContext::default().with_headed(headed);
     let adapter_ref: &dyn PlatformAdapter = &adapter;
 
-    let res = match tool {
-        "desktop_snapshot" => snapshot::execute(
-            SnapshotArgs {
-                app: args.get("app").and_then(|v| v.as_str()).map(String::from),
-                window_id: args.get("window_id").and_then(|v| v.as_str()).map(String::from),
-                max_depth: args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(8).min(20) as u8,
-                include_bounds: false,
-                interactive_only: args.get("interactive_only").and_then(|v| v.as_bool()).unwrap_or(true),
-                compact: args.get("compact").and_then(|v| v.as_bool()).unwrap_or(true),
-                surface: SnapshotSurface::Window,
-                skeleton: args.get("skeleton").and_then(|v| v.as_bool()).unwrap_or(false),
-                root_ref: args.get("root_ref").and_then(|v| v.as_str()).map(String::from),
-                timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
-                force_electron_a11y: false,
-            },
-            adapter_ref,
-            &ctx,
-        ),
-        "desktop_click" => click::execute(
-            RefArgs {
-                ref_id: args["ref_id"].as_str().context("missing 'ref_id'")?.to_string(),
-                timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
-            },
-            adapter_ref,
-            &ctx,
-        ),
-        "desktop_type" => type_text::execute(
-            TypeArgs {
-                ref_id: args["ref_id"].as_str().context("missing 'ref_id'")?.to_string(),
-                text: args["text"].as_str().context("missing 'text'")?.to_string(),
-                timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
-                interval_ms: None,
-            },
-            adapter_ref,
-            &ctx,
-        ),
-        "desktop_press" => press::execute(
-            PressArgs {
-                combo: args["combo"].as_str().context("missing 'combo'")?.to_string(),
-                app: args.get("app").and_then(|v| v.as_str()).map(String::from),
-                window_id: args.get("window_id").and_then(|v| v.as_str()).map(String::from),
-                force: args.get("force").and_then(|v| v.as_bool()).unwrap_or(false),
-            },
-            adapter_ref,
-            &ctx,
-        ),
-        "desktop_list_windows" => list_windows::execute(
-            ListWindowsArgs {
-                app: args.get("app").and_then(|v| v.as_str()).map(String::from),
-                timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
-            },
-            adapter_ref,
-        ),
-        "desktop_list_apps" => list_apps::execute(
-            ListAppsArgs {
-                app: args.get("app").and_then(|v| v.as_str()).map(String::from),
-                timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
-            },
-            adapter_ref,
-        ),
-        "desktop_focus_window" => focus_window::execute(
-            FocusWindowArgs {
-                window_id: args.get("window_id").and_then(|v| v.as_str()).map(String::from),
-                app: args.get("app").and_then(|v| v.as_str()).map(String::from),
-                title: args.get("title").and_then(|v| v.as_str()).map(String::from),
-            },
-            adapter_ref,
-            InteractionPolicy::headed(),
-        ),
-        "desktop_close_app" => close_app::execute(
-            CloseAppArgs {
-                app: args["app"].as_str().context("missing 'app'")?.to_string(),
-                window_id: args.get("window_id").and_then(|v| v.as_str()).map(String::from),
-                force: args.get("force").and_then(|v| v.as_bool()).unwrap_or(false),
-                policy: InteractionPolicy::headless(),
-            },
-            adapter_ref,
-        ),
-        other => bail!("Unknown desktop tool: {}", other),
-    };
+    let val = exec_single_desktop_step(tool, args, adapter_ref, &ctx)?;
+    Ok(serde_json::to_string_pretty(&val)?)
+}
 
-    match res {
-        Ok(val) => Ok(serde_json::to_string_pretty(&val)?),
-        Err(err) => {
-            if tool == "desktop_press" {
-                let focused = describe_focused_window(adapter_ref);
-                let has_target = args.get("window_id").is_some() || args.get("app").is_some();
-                let extra_hint = if !has_target && !headed {
-                    "Policy blocks untargeted key presses in headless mode. Pass 'window_id' or 'app' (and optionally 'headed: true' to activate and focus the window)."
-                } else if !headed {
-                    "Target window may not hold keyboard focus in background mode. Retry with 'headed: true' alongside 'window_id'/'app' to bring it to foreground and focus before pressing."
-                } else {
-                    err.suggestion().unwrap_or("Check that the target window is visible and accepts keyboard input.")
-                };
-                bail!(
-                    "[{}] {} | Current focused window: ({}) | Hint: {}",
-                    err.code(),
-                    err,
-                    focused,
-                    extra_hint
-                );
-            }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-            if let Some(suggestion) = err.suggestion() {
-                bail!("[{}] {} (Hint: {})", err.code(), err, suggestion);
-            } else {
-                bail!("[{}] {}", err.code(), err);
-            }
+    #[test]
+    fn maps_normalized_grid_coordinates_with_clamping() {
+        assert_eq!(map_normalized_point(100.0, 200.0, 800.0, 600.0, 500.0, 500.0), (500.0, 500.0));
+        assert_eq!(map_normalized_point(100.0, 200.0, 800.0, 600.0, 0.0, 1000.0), (100.0, 800.0));
+        assert_eq!(map_normalized_point(0.0, 0.0, 1000.0, 500.0, -50.0, 1200.0), (0.0, 500.0));
+    }
+
+    #[test]
+    fn detects_empty_thin_and_rich_snapshots() {
+        let mut empty = json!({ "tree": "window 'QQ'" });
+        annotate_snapshot_density(&mut empty);
+        assert_eq!(empty["tree_status"], "empty");
+        assert_eq!(empty["element_count"], 0);
+        assert!(empty.get("hint").is_some());
+
+        let mut thin = json!({ "tree": "button 'Close' [@s1234:e1]\nbutton 'Min' [@s1234:e2]" });
+        annotate_snapshot_density(&mut thin);
+        assert_eq!(thin["tree_status"], "thin");
+        assert_eq!(thin["element_count"], 2);
+        assert!(thin.get("hint").is_some());
+
+        let mut rich = json!({
+            "elements": [
+                {"ref": "@s1234:e1"},
+                {"ref": "@s1234:e2"},
+                {"ref": "@s1234:e3"}
+            ]
+        });
+        annotate_snapshot_density(&mut rich);
+        assert_eq!(rich["tree_status"], "rich");
+        assert_eq!(rich["element_count"], 3);
+        assert!(rich.get("hint").is_none());
+    }
+
+    #[test]
+    fn desktop_schemas_expose_all_15_tools() {
+        let schemas = desktop_tool_schemas();
+        assert_eq!(schemas.len(), 15);
+        for name in [
+            "desktop_snapshot",
+            "desktop_find",
+            "desktop_click",
+            "desktop_type",
+            "desktop_press",
+            "desktop_screenshot",
+            "desktop_click_at",
+            "desktop_scroll_at",
+            "desktop_drag",
+            "desktop_input_paste",
+            "desktop_batch",
+            "desktop_list_windows",
+            "desktop_list_apps",
+            "desktop_focus_window",
+            "desktop_close_app",
+        ] {
+            assert!(is_desktop_tool(name), "missing tool {}", name);
         }
     }
 }
