@@ -5,7 +5,7 @@ use fd_core::resolve_safe_path;
 use globset::Glob;
 use regex::RegexBuilder;
 use serde_json::{json, Value};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 use walkdir::WalkDir;
 
@@ -45,6 +45,35 @@ pub async fn exec_fs_read(root: &Path, args: &Value) -> Result<String> {
     Ok(out)
 }
 
+/// Atomically write `bytes` to `target` using a sibling temporary file + rename.
+async fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = target
+        .parent()
+        .context("atomic_write target has no parent directory")?;
+    let tmp_name = format!(".forgedock.tmp.{}", uuid::Uuid::new_v4().simple());
+    let tmp_path = parent.join(tmp_name);
+
+    let write_res = async {
+        use tokio::io::AsyncWriteExt;
+        let mut f = tokio::fs::File::create(&tmp_path).await?;
+        f.write_all(bytes).await?;
+        f.sync_all().await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+
+    if let Err(e) = write_res {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(e);
+    }
+
+    if let Err(e) = tokio::fs::rename(&tmp_path, target).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(e.into());
+    }
+    Ok(())
+}
+
 pub async fn exec_fs_write(root: &Path, args: &Value) -> Result<String> {
     let rel = args["path"]
         .as_str()
@@ -56,28 +85,18 @@ pub async fn exec_fs_write(root: &Path, args: &Value) -> Result<String> {
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
 
-    let rel_path = Path::new(rel);
-    if rel_path.is_absolute()
-        || rel_path
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-    {
-        bail!("Security violation: path '{}' must be a clean relative path inside workspace", rel);
-    }
-
-    let root_canon = root
-        .canonicalize()
-        .with_context(|| format!("Invalid workspace root: {}", root.display()))?;
-    let target = root_canon.join(rel_path);
+    // Validate the full path (including existing symlink ancestors) BEFORE creating any directories.
+    let safe_path = resolve_safe_path(root, rel)?;
 
     if create_dirs {
-        if let Some(parent) = target.parent() {
+        if let Some(parent) = safe_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
     }
 
-    let safe_path = resolve_safe_path(&root_canon, rel)?;
-    tokio::fs::write(&safe_path, content).await?;
+    // Re-verify after directory creation to close TOCTOU races.
+    let final_path = resolve_safe_path(root, rel)?;
+    atomic_write(&final_path, content.as_bytes()).await?;
     Ok(serde_json::to_string_pretty(&json!({
         "path": rel,
         "bytes_written": content.len(),
@@ -104,7 +123,7 @@ pub async fn exec_fs_patch(root: &Path, args: &Value) -> Result<String> {
         );
     }
     let updated = content.replacen(old_text, new_text, 1);
-    tokio::fs::write(&path, updated).await?;
+    atomic_write(&path, updated.as_bytes()).await?;
     Ok(format!("Patched {} successfully.", rel))
 }
 
@@ -390,6 +409,84 @@ mod tests {
 
         exec_fs_delete(&tmp, &json!({"path": "nested/hello.rs"})).await.unwrap();
         assert!(!tmp.join("nested/hello.rs").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn patch_validates_unique_match_and_writes_atomically() {
+        let tmp = std::env::temp_dir().join(format!("fd_patch_test_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        exec_fs_write(&tmp, &json!({"path": "a.txt", "content": "foo
+bar
+foo
+"}))
+            .await
+            .unwrap();
+
+        // Ambiguous match must fail without mutating file
+        assert!(exec_fs_patch(&tmp, &json!({"path": "a.txt", "old_text": "foo", "new_text": "baz"})).await.is_err());
+        // Missing match must fail
+        assert!(exec_fs_patch(&tmp, &json!({"path": "a.txt", "old_text": "nope", "new_text": "baz"})).await.is_err());
+        // Unique match succeeds
+        exec_fs_patch(&tmp, &json!({"path": "a.txt", "old_text": "bar", "new_text": "qux"}))
+            .await
+            .unwrap();
+        let read_back = exec_fs_read(&tmp, &json!({"path": "a.txt"})).await.unwrap();
+        assert!(read_back.contains("qux"));
+
+        // Ensure no leftover temp files remain
+        let leftover: Vec<_> = std::fs::read_dir(&tmp)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".forgedock.tmp."))
+            .collect();
+        assert!(leftover.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fs_write_blocks_symlink_escape_before_creating_dirs() {
+        use std::os::unix::fs::symlink;
+
+        let ws = std::env::temp_dir().join(format!("fd_ws_{}", uuid::Uuid::new_v4().simple()));
+        let out = std::env::temp_dir().join(format!("fd_out_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        symlink(&out, ws.join("link")).unwrap();
+
+        let res = exec_fs_write(
+            &ws,
+            &json!({"path": "link/escaped_dir/pwn.txt", "content": "nope"}),
+        )
+        .await;
+        assert!(res.is_err());
+        assert!(!out.join("escaped_dir").exists(), "create_dir_all must not run outside workspace");
+
+        let _ = std::fs::remove_dir_all(&ws);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[tokio::test]
+    async fn job_manager_spawn_poll_and_kill() {
+        let tmp = std::env::temp_dir().join(format!("fd_job_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let jm = job::JobManager::new(None);
+
+        let res = jm.spawn_and_wait("echo hello_forgedock", &tmp, 5).await.unwrap();
+        assert_eq!(res["status"], "exited");
+        let job_id = res["job_id"].as_str().unwrap().to_string();
+        let polled = jm.poll(&job_id, 0).await.unwrap();
+        assert!(polled.to_string().contains("hello_forgedock"));
+
+        let long_cmd = if cfg!(windows) { "ping -n 30 127.0.0.1" } else { "sleep 30" };
+        let running = jm.spawn_and_wait(long_cmd, &tmp, 1).await.unwrap();
+        let bg_id = running["job_id"].as_str().unwrap().to_string();
+        let killed = jm.kill(&bg_id).await.unwrap();
+        assert_eq!(killed["status"], "killed");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

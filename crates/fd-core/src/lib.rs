@@ -2,29 +2,156 @@ use anyhow::{bail, Context, Result};
 use fd_protocol::RiskLevel;
 use regex::Regex;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
+/// Constant-time byte slice comparison to prevent timing side-channel leaks on bearer tokens.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut diff: u8 = (a.len() != b.len()) as u8;
+    for i in 0..max_len {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Resolve a relative path strictly inside `workspace_root`.
+///
+/// Rejects parent traversal (`..`), absolute/prefix paths, symlink escapes, and dangling symlinks.
+/// Works even when multiple intermediate parent directories do not exist yet, by canonicalizing
+/// the deepest existing ancestor first and verifying it stays within `workspace_root`.
 pub fn resolve_safe_path(workspace_root: &Path, rel_path: &str) -> Result<PathBuf> {
     let root = workspace_root
         .canonicalize()
         .with_context(|| format!("Invalid workspace root: {}", workspace_root.display()))?;
-    let candidate = root.join(rel_path);
 
-    let resolved = if candidate.exists() {
-        candidate.canonicalize()?
+    let rel = Path::new(rel_path);
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        bail!(
+            "Security violation: path '{}' escapes workspace root",
+            rel_path
+        );
+    }
+
+    let candidate = root.join(rel);
+
+    // If the target path entry itself exists (including dangling symlinks), canonicalize it directly.
+    let resolved = if std::fs::symlink_metadata(&candidate).is_ok() {
+        candidate.canonicalize().with_context(|| {
+            format!(
+                "Security violation: path '{}' cannot be canonicalized (dangling symlink?)",
+                rel_path
+            )
+        })?
     } else {
-        let parent = candidate
-            .parent()
-            .context("Target path has no parent directory")?
-            .canonicalize()?;
-        let file_name = candidate.file_name().context("Missing file name")?;
-        parent.join(file_name)
+        // Walk up to the deepest existing ancestor (checking symlink_metadata so symlinks are caught).
+        let mut missing_tail = Vec::new();
+        let mut cursor = candidate.as_path();
+        let existing_ancestor = loop {
+            if std::fs::symlink_metadata(cursor).is_ok() {
+                break cursor.canonicalize().with_context(|| {
+                    format!(
+                        "Security violation: ancestor of '{}' cannot be canonicalized",
+                        rel_path
+                    )
+                })?;
+            }
+            let name = cursor
+                .file_name()
+                .context("Target path has no valid file name")?;
+            missing_tail.push(name.to_os_string());
+            cursor = cursor
+                .parent()
+                .context("Target path has no existing parent directory")?;
+        };
+
+        if !existing_ancestor.starts_with(&root) {
+            bail!(
+                "Security violation: path '{}' escapes workspace root via symlink",
+                rel_path
+            );
+        }
+
+        let mut out = existing_ancestor;
+        for seg in missing_tail.into_iter().rev() {
+            out.push(seg);
+        }
+        out
     };
 
     if !resolved.starts_with(&root) {
-        bail!("Security violation: path '{}' escapes workspace root", rel_path);
+        bail!(
+            "Security violation: path '{}' escapes workspace root",
+            rel_path
+        );
     }
     Ok(resolved)
+}
+
+struct RedactionRules {
+    pem_private_key: Regex,
+    aws_access_key: Regex,
+    github_token: Regex,
+    openai_anthropic_key: Regex,
+    slack_token: Regex,
+    kv_secret: Regex,
+}
+
+fn redaction_rules() -> &'static RedactionRules {
+    static RULES: OnceLock<RedactionRules> = OnceLock::new();
+    RULES.get_or_init(|| RedactionRules {
+        pem_private_key: Regex::new(
+            r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+        )
+        .unwrap(),
+        aws_access_key: Regex::new(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b").unwrap(),
+        github_token: Regex::new(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")
+            .unwrap(),
+        openai_anthropic_key: Regex::new(r"\bsk-(?:proj-|ant-[A-Za-z0-9]+-)?[A-Za-z0-9_-]{20,}\b")
+            .unwrap(),
+        slack_token: Regex::new(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b").unwrap(),
+        kv_secret: Regex::new(
+            r#"(?i)((?:^|[\s,{])["']?[A-Z0-9_.-]*(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|PRIVATE_KEY|AUTH_TOKEN|BEARER_TOKEN|CLIENT_SECRET|DB_PASSWORD|PASSWORD)["']?\s*[:=]\s*["']?)([^\s"',}]{8,})(["']?)"#,
+        )
+        .unwrap(),
+    })
+}
+
+/// Mask common credentials, private keys, and `.env`-style secret assignments before returning
+/// tool outputs to an LLM or persisting them into artifact storage.
+pub fn redact_secrets(input: &str) -> String {
+    let rules = redaction_rules();
+    let s = rules
+        .pem_private_key
+        .replace_all(input, "[REDACTED:PRIVATE_KEY]");
+    let s = rules
+        .aws_access_key
+        .replace_all(&s, "[REDACTED:AWS_ACCESS_KEY]");
+    let s = rules
+        .github_token
+        .replace_all(&s, "[REDACTED:GITHUB_TOKEN]");
+    let s = rules
+        .openai_anthropic_key
+        .replace_all(&s, "[REDACTED:API_KEY]");
+    let s = rules.slack_token.replace_all(&s, "[REDACTED:SLACK_TOKEN]");
+    let s = rules.kv_secret.replace_all(&s, |caps: &regex::Captures| {
+        let val = &caps[2];
+        if val.starts_with("[REDACTED") || val.chars().all(|c| c == '*' || c == 'x' || c == 'X') {
+            caps[0].to_string()
+        } else {
+            format!("{}[REDACTED]{}", &caps[1], &caps[3])
+        }
+    });
+    s.into_owned()
 }
 
 pub struct PolicyEngine {
@@ -42,7 +169,10 @@ impl Default for PolicyEngine {
             r"(?i)\bdocker\s+(rm|rmi|system\s+prune)",
         ];
         Self {
-            l2_patterns: patterns.into_iter().map(|p| Regex::new(p).unwrap()).collect(),
+            l2_patterns: patterns
+                .into_iter()
+                .map(|p| Regex::new(p).unwrap())
+                .collect(),
         }
     }
 }
@@ -150,6 +280,19 @@ impl PolicyEngine {
 mod tests {
     use super::*;
 
+    fn temp_workspace(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fd_core_{}_{}",
+            tag,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn policy_evaluates_dev_ops_pc_desktop_and_shell_risks() {
         let engine = PolicyEngine::default();
@@ -158,25 +301,136 @@ mod tests {
         assert_eq!(engine.evaluate("fs_write", &json!({})), RiskLevel::L1);
         assert_eq!(engine.evaluate("fs_delete", &json!({})), RiskLevel::L2);
         assert_eq!(engine.evaluate("pc_screenshot", &json!({})), RiskLevel::L0);
-        assert_eq!(engine.evaluate("pc_clipboard", &json!({"action": "read"})), RiskLevel::L0);
-        assert_eq!(engine.evaluate("pc_clipboard", &json!({"action": "write"})), RiskLevel::L1);
-        assert_eq!(engine.evaluate("pc_process_kill", &json!({"pid": 123})), RiskLevel::L2);
-        assert_eq!(engine.evaluate("desktop_snapshot", &json!({})), RiskLevel::L0);
+        assert_eq!(
+            engine.evaluate("pc_clipboard", &json!({"action": "read"})),
+            RiskLevel::L0
+        );
+        assert_eq!(
+            engine.evaluate("pc_clipboard", &json!({"action": "write"})),
+            RiskLevel::L1
+        );
+        assert_eq!(
+            engine.evaluate("pc_process_kill", &json!({"pid": 123})),
+            RiskLevel::L2
+        );
+        assert_eq!(
+            engine.evaluate("desktop_snapshot", &json!({})),
+            RiskLevel::L0
+        );
         assert_eq!(engine.evaluate("desktop_find", &json!({})), RiskLevel::L0);
-        assert_eq!(engine.evaluate("desktop_screenshot", &json!({})), RiskLevel::L0);
-        assert_eq!(engine.evaluate("desktop_wait_for", &json!({})), RiskLevel::L0);
+        assert_eq!(
+            engine.evaluate("desktop_screenshot", &json!({})),
+            RiskLevel::L0
+        );
+        assert_eq!(
+            engine.evaluate("desktop_wait_for", &json!({})),
+            RiskLevel::L0
+        );
         assert_eq!(engine.evaluate("desktop_click", &json!({})), RiskLevel::L1);
-        assert_eq!(engine.evaluate("desktop_click_at", &json!({})), RiskLevel::L1);
-        assert_eq!(engine.evaluate("desktop_scroll_at", &json!({})), RiskLevel::L1);
+        assert_eq!(
+            engine.evaluate("desktop_click_at", &json!({})),
+            RiskLevel::L1
+        );
+        assert_eq!(
+            engine.evaluate("desktop_scroll_at", &json!({})),
+            RiskLevel::L1
+        );
         assert_eq!(engine.evaluate("desktop_drag", &json!({})), RiskLevel::L1);
-        assert_eq!(engine.evaluate("desktop_input_paste", &json!({})), RiskLevel::L1);
+        assert_eq!(
+            engine.evaluate("desktop_input_paste", &json!({})),
+            RiskLevel::L1
+        );
         assert_eq!(engine.evaluate("desktop_batch", &json!({})), RiskLevel::L1);
-        assert_eq!(engine.evaluate("desktop_close_app", &json!({})), RiskLevel::L2);
-        assert_eq!(engine.evaluate("mcp__agent_desktop__close_app", &json!({})), RiskLevel::L2);
-        assert_eq!(engine.evaluate("mcp__agent_desktop__snapshot", &json!({})), RiskLevel::L1);
+        assert_eq!(
+            engine.evaluate("desktop_close_app", &json!({})),
+            RiskLevel::L2
+        );
+        assert_eq!(
+            engine.evaluate("mcp__agent_desktop__close_app", &json!({})),
+            RiskLevel::L2
+        );
+        assert_eq!(
+            engine.evaluate("mcp__agent_desktop__snapshot", &json!({})),
+            RiskLevel::L1
+        );
         assert_eq!(engine.evaluate("ops_sys_info", &json!({})), RiskLevel::L0);
-        assert_eq!(engine.evaluate("ops_docker_action", &json!({"action": "restart"})), RiskLevel::L1);
-        assert_eq!(engine.evaluate("ops_docker_action", &json!({"action": "remove"})), RiskLevel::L2);
-        assert_eq!(engine.evaluate("shell_exec", &json!({"command": "rm -rf /tmp/foo"})), RiskLevel::L2);
+        assert_eq!(
+            engine.evaluate("ops_docker_action", &json!({"action": "restart"})),
+            RiskLevel::L1
+        );
+        assert_eq!(
+            engine.evaluate("ops_docker_action", &json!({"action": "remove"})),
+            RiskLevel::L2
+        );
+        assert_eq!(
+            engine.evaluate("shell_exec", &json!({"command": "rm -rf /tmp/foo"})),
+            RiskLevel::L2
+        );
+        assert_eq!(engine.evaluate("unknown_tool", &json!({})), RiskLevel::L2);
+    }
+
+    #[test]
+    fn resolve_safe_path_rejects_traversal_and_absolute_paths() {
+        let ws = temp_workspace("traversal");
+        assert!(resolve_safe_path(&ws, "../escape.txt").is_err());
+        assert!(resolve_safe_path(&ws, "a/../../escape.txt").is_err());
+        assert!(resolve_safe_path(&ws, "/etc/passwd").is_err());
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn resolve_safe_path_allows_multi_level_new_parents() {
+        let ws = temp_workspace("nested_new");
+        let resolved = resolve_safe_path(&ws, "new_a/new_b/file.rs").unwrap();
+        let canon_ws = ws.canonicalize().unwrap();
+        assert_eq!(resolved, canon_ws.join("new_a/new_b/file.rs"));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_safe_path_blocks_symlink_dir_and_dangling_symlink_escapes() {
+        use std::os::unix::fs::symlink;
+
+        let ws = temp_workspace("symlink_ws");
+        let outside = temp_workspace("symlink_out");
+
+        symlink(&outside, ws.join("escape_dir")).unwrap();
+        assert!(resolve_safe_path(&ws, "escape_dir/new_sub/pwn.txt").is_err());
+
+        symlink(outside.join("does_not_exist.txt"), ws.join("dangling.txt")).unwrap();
+        assert!(resolve_safe_path(&ws, "dangling.txt").is_err());
+
+        let _ = std::fs::remove_dir_all(&ws);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn constant_time_eq_handles_equal_and_different_inputs() {
+        assert!(constant_time_eq(b"secret-token-123", b"secret-token-123"));
+        assert!(!constant_time_eq(b"secret-token-123", b"secret-token-124"));
+        assert!(!constant_time_eq(b"short", b"longer-token"));
+        assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn redact_secrets_masks_keys_tokens_and_env_values() {
+        let sample = concat!(
+            "NORMAL_VAR=hello_world\n",
+            "OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop\n",
+            "AWS_KEY=AKIAIOSFODNN7EXAMPLE\n",
+            "GH=ghp_1234567890abcdefghijklmnop123456\n",
+            "DB_PASSWORD=\"superSecretPass99\"\n",
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----\n"
+        );
+        let redacted = redact_secrets(sample);
+        assert!(redacted.contains("NORMAL_VAR=hello_world"));
+        assert!(redacted.contains("[REDACTED:API_KEY]"));
+        assert!(redacted.contains("[REDACTED:AWS_ACCESS_KEY]"));
+        assert!(redacted.contains("[REDACTED:GITHUB_TOKEN]"));
+        assert!(redacted.contains("DB_PASSWORD=\"[REDACTED]\""));
+        assert!(redacted.contains("[REDACTED:PRIVATE_KEY]"));
+        assert!(!redacted.contains("superSecretPass99"));
+        assert!(!redacted.contains("MIIEpAIBAAKCAQEA"));
     }
 }

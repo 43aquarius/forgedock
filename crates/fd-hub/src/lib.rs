@@ -3,14 +3,15 @@ pub mod events;
 pub mod mesh;
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use events::{handle_sse_events, ConsoleEvent};
-use fd_core::{resolve_safe_path, PolicyEngine};
+use fd_core::{constant_time_eq, redact_secrets, resolve_safe_path, PolicyEngine};
 use fd_mcp_proxy::{skills::SkillLoader, upstream::McpAggregator};
 use fd_protocol::{core_tool_schemas, JsonRpcRequest, JsonRpcResponse, RiskLevel};
 use fd_storage::Storage;
@@ -20,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 use tokio::sync::broadcast;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use uuid::Uuid;
 
 #[derive(Embed)]
@@ -41,13 +42,106 @@ pub struct HubState {
     pub event_tx: broadcast::Sender<ConsoleEvent>,
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim();
+    if host.starts_with('[') {
+        host == "[::1]" || host.starts_with("[::1]:")
+    } else {
+        let bare = host.split(':').next().unwrap_or("");
+        matches!(bare, "127.0.0.1" | "localhost")
+    }
+}
+
+fn is_loopback_origin(origin: &HeaderValue) -> bool {
+    let Ok(s) = origin.to_str() else {
+        return false;
+    };
+    if matches!(s, "tauri://localhost" | "https://tauri.localhost") {
+        return true;
+    }
+    let rest = s
+        .strip_prefix("http://")
+        .or_else(|| s.strip_prefix("https://"));
+    match rest {
+        Some(authority) => !authority.contains('/') && !authority.contains('@') && is_loopback_host(authority),
+        None => false,
+    }
+}
+
+fn has_valid_bearer(headers: &HeaderMap, expected_token: &str) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|auth| {
+            let (scheme, token) = auth.split_once(char::is_whitespace)?;
+            scheme
+                .eq_ignore_ascii_case("bearer")
+                .then_some(token.trim())
+        })
+        .map(|tok| constant_time_eq(tok.as_bytes(), expected_token.as_bytes()))
+        .unwrap_or(false)
+}
+
+/// Protect `/api/*` management endpoints:
+/// - Always allow requests carrying a valid Bearer token (constant-time verified).
+/// - Otherwise allow only direct local loopback requests (no `X-Forwarded-For`, loopback `Host`,
+///   and absent or loopback `Origin`), keeping the embedded console and Tauri app seamless while
+///   blocking cross-origin CSRF, DNS rebinding, and unauthenticated remote/proxied access.
+async fn require_local_or_bearer(
+    State(state): State<HubState>,
+    req: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let headers = req.headers();
+    if has_valid_bearer(headers, &state.bearer_token) {
+        return Ok(next.run(req).await);
+    }
+
+    if headers.contains_key("x-forwarded-for") || headers.contains_key("forwarded") {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+        if !is_loopback_host(host) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+    }
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        if !is_loopback_origin(origin) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    Ok(next.run(req).await)
+}
+
 pub fn build_router(state: HubState) -> Router {
-    let cors = CorsLayer::permissive().expose_headers(Any);
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(|origin, _| is_loopback_origin(origin)))
+        .allow_methods(Any)
+        .allow_headers(Any)
+        .expose_headers(Any);
+
     let desktop_embedded = fd_tools_desktop::is_embedded();
     let exe_path = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
     let ws_path = state.workspace_root.display().to_string();
+
+    let api_routes = Router::new()
+        .route("/api/events", get(handle_sse_events))
+        .route("/api/nodes", get(handle_list_nodes))
+        .route("/api/sysinfo", get(handle_sys_info))
+        .route("/api/git/diff", get(handle_git_diff))
+        .route("/api/policy", get(handle_policy_summary))
+        .route("/api/jobs", get(handle_list_jobs))
+        .route("/api/jobs/{id}/kill", post(handle_kill_job))
+        .route("/api/approvals", get(approval::handle_list_approvals))
+        .route("/api/approvals/{id}/decide", post(approval::handle_decide_approval))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_local_or_bearer,
+        ));
+
     Router::new()
         .route(
             "/health",
@@ -79,15 +173,7 @@ pub fn build_router(state: HubState) -> Router {
                 .delete(handle_mcp_delete),
         )
         .route("/ws/node", get(mesh::handle_node_ws))
-        .route("/api/events", get(handle_sse_events))
-        .route("/api/nodes", get(handle_list_nodes))
-        .route("/api/sysinfo", get(handle_sys_info))
-        .route("/api/git/diff", get(handle_git_diff))
-        .route("/api/policy", get(handle_policy_summary))
-        .route("/api/jobs", get(handle_list_jobs))
-        .route("/api/jobs/{id}/kill", post(handle_kill_job))
-        .route("/api/approvals", get(approval::handle_list_approvals))
-        .route("/api/approvals/{id}/decide", post(approval::handle_decide_approval))
+        .merge(api_routes)
         .fallback(serve_console_asset)
         .layer(cors)
         .with_state(state)
@@ -199,14 +285,10 @@ async fn process_mcp_request(
     path_token: Option<String>,
     req: JsonRpcRequest,
 ) -> Response {
-    let bearer_ok = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .map(|auth| auth == format!("Bearer {}", state.bearer_token))
-        .unwrap_or(false);
+    let bearer_ok = has_valid_bearer(&headers, &state.bearer_token);
     let path_ok = path_token
         .as_deref()
-        .map(|t| t == state.bearer_token)
+        .map(|t| constant_time_eq(t.as_bytes(), state.bearer_token.as_bytes()))
         .unwrap_or(false);
 
     if !bearer_ok && !path_ok {
@@ -414,9 +496,19 @@ async fn dispatch_tool(
     };
 
     let duration_ms = started.elapsed().as_millis() as u64;
+    let should_redact = matches!(
+        tool_name,
+        "fs_read" | "fs_grep" | "git_status_diff" | "shell_exec" | "job_poll" | "ops_docker_logs"
+    );
+
     match exec_res {
         Ok(raw) => {
-            let text = state.storage.maybe_offload(session_id, "stdout", raw).await.unwrap_or_default();
+            let safe_raw = if should_redact {
+                redact_secrets(&raw)
+            } else {
+                raw
+            };
+            let text = state.storage.maybe_offload(session_id, "stdout", safe_raw).await.unwrap_or_default();
             let _ = state.event_tx.send(ConsoleEvent::ToolFinished {
                 event_id,
                 session_id: session_id.to_string(),
@@ -442,5 +534,210 @@ async fn dispatch_tool(
                 json!({ "isError": true, "content": [{ "type": "text", "text": err_text }] }),
             )
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    async fn spawn_test_hub(token: &str) -> (String, PathBuf, HubState) {
+        let ws = std::env::temp_dir().join(format!("fd_hub_test_{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&ws).unwrap();
+        let storage = Storage::connect("sqlite::memory:").await.unwrap();
+        let (event_tx, _) = broadcast::channel(64);
+        let state = HubState {
+            workspace_root: ws.clone(),
+            bearer_token: token.to_string(),
+            storage,
+            policy: Arc::new(PolicyEngine::default()),
+            jobs: JobManager::new(None),
+            nodes: mesh::NodeRegistry::default(),
+            approvals: approval::ApprovalManager::default(),
+            skills: SkillLoader::new(ws.join(".forgedock/skills")),
+            mcp_proxy: McpAggregator::default(),
+            event_tx,
+        };
+        let app = build_router(state.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{}", addr), ws, state)
+    }
+
+    #[tokio::test]
+    async fn mcp_enforces_bearer_and_path_token_auth() {
+        let (base, ws, _) = spawn_test_hub("super-secret-token").await;
+        let client = reqwest::Client::new();
+        let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}});
+
+        let r_unauth = client.post(format!("{}/mcp", base)).json(&ping).send().await.unwrap();
+        assert_eq!(r_unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let r_wrong = client
+            .post(format!("{}/mcp", base))
+            .header("Authorization", "Bearer wrong-token")
+            .json(&ping)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_wrong.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let r_bearer = client
+            .post(format!("{}/mcp", base))
+            .header("Authorization", "Bearer super-secret-token")
+            .json(&ping)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_bearer.status(), reqwest::StatusCode::OK);
+
+        let r_path = client
+            .post(format!("{}/mcp/super-secret-token", base))
+            .json(&ping)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_path.status(), reqwest::StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn api_routes_block_cross_origin_and_forwarded_but_allow_loopback_or_bearer() {
+        let (base, ws, _) = spawn_test_hub("hub-token-xyz").await;
+        let client = reqwest::Client::new();
+
+        // Direct loopback console call (no Origin or loopback Origin) succeeds
+        let r_local = client
+            .get(format!("{}/api/jobs", base))
+            .header("Origin", "http://127.0.0.1:5173")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_local.status(), reqwest::StatusCode::OK);
+
+        // Cross-origin attacker page is blocked
+        let r_evil_origin = client
+            .get(format!("{}/api/jobs", base))
+            .header("Origin", "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_evil_origin.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // Reverse-proxied unauthenticated call is blocked
+        let r_forwarded = client
+            .get(format!("{}/api/approvals", base))
+            .header("X-Forwarded-For", "203.0.113.10")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_forwarded.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // Valid Bearer bypasses Origin/X-Forwarded-For restriction
+        let r_bearer = client
+            .get(format!("{}/api/approvals", base))
+            .header("X-Forwarded-For", "203.0.113.10")
+            .header("Authorization", "Bearer hub-token-xyz")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_bearer.status(), reqwest::StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn mcp_fs_read_redacts_secrets_automatically() {
+        let (base, ws, _) = spawn_test_hub("redact-token").await;
+        std::fs::write(
+            ws.join(".env"),
+            "APP_ENV=prod
+OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop
+",
+        )
+        .unwrap();
+
+        let client = reqwest::Client::new();
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "fs_read",
+                "arguments": { "path": ".env" }
+            }
+        });
+        let resp: Value = client
+            .post(format!("{}/mcp", base))
+            .header("Authorization", "Bearer redact-token")
+            .json(&req)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(text.contains("APP_ENV=prod"));
+        assert!(text.contains("[REDACTED:API_KEY]"));
+        assert!(!text.contains("sk-proj-1234567890abcdefghijklmnop"));
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn approval_queue_resolves_approve_and_deny() {
+        let (_base, ws, state) = spawn_test_hub("approve-token").await;
+
+        let state_bg = state.clone();
+        let handle = tokio::spawn(async move {
+            state_bg
+                .approvals
+                .request_or_bypass(&state_bg, "s1", "local", "fs_delete", r#"{"path":"x"}"#)
+                .await
+        });
+
+        // Wait briefly for the pending approval to register
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let list = state.approvals.list_pending().await;
+        assert_eq!(list.len(), 1);
+        let req_id = list[0].approval_id.clone();
+
+        assert!(state
+            .approvals
+            .decide(&req_id, approval::ApprovalDecision::ApprovedOnce, None)
+            .await.is_ok());
+        assert!(handle.await.unwrap().is_ok());
+
+        // Also test Rejected path
+        let state_bg2 = state.clone();
+        let handle2 = tokio::spawn(async move {
+            state_bg2
+                .approvals
+                .request_or_bypass(&state_bg2, "s2", "local", "fs_delete", r#"{"path":"y"}"#)
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let list2 = state.approvals.list_pending().await;
+        assert_eq!(list2.len(), 1);
+        let req_id2 = list2[0].approval_id.clone();
+        assert!(state
+            .approvals
+            .decide(
+                &req_id2,
+                approval::ApprovalDecision::Rejected,
+                Some("denied in test".into()),
+            )
+            .await.is_ok());
+        assert!(handle2.await.unwrap().is_err());
+
+        let _ = std::fs::remove_dir_all(&ws);
     }
 }
