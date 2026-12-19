@@ -2,17 +2,28 @@ import React, { useEffect, useState } from 'react';
 import { ApprovalPolicyView } from './components/ApprovalPolicyView';
 import { DiffViewer } from './components/DiffViewer';
 import { TopologyView } from './components/TopologyView';
-import type { ConsoleEvent, JobInfo, PendingApproval } from './types';
+import type { ConsoleEvent, JobInfo, NodeInfo, PendingApproval } from './types';
 
 type Tab = 'stream' | 'topology' | 'diff' | 'approvals';
 
 export const App: React.FC = () => {
-  const [tab, setTab] = useState<Tab>('stream');
+  const [tab, setTab] = useState<Tab>('topology');
   const [connected, setConnected] = useState(false);
   const [events, setEvents] = useState<ConsoleEvent[]>([]);
   const [filter, setFilter] = useState<string>('all');
+  const [nodeFilter, setNodeFilter] = useState<string>('all');
+  const [nodes, setNodes] = useState<NodeInfo[]>([]);
   const [pending, setPending] = useState<PendingApproval[]>([]);
   const [jobs, setJobs] = useState<JobInfo[]>([]);
+
+  const refreshNodes = async () => {
+    try {
+      const res = await fetch('/api/nodes').then((r) => r.json());
+      if (Array.isArray(res)) setNodes(res);
+    } catch {
+      // ignore
+    }
+  };
 
   const refreshPending = async () => {
     try {
@@ -33,6 +44,7 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
+    refreshNodes();
     refreshPending();
     refreshJobs();
 
@@ -76,6 +88,9 @@ export const App: React.FC = () => {
   };
 
   const filteredEvents = events.filter((ev) => {
+    if (nodeFilter !== 'all' && ev.node_id && ev.node_id !== nodeFilter) {
+      return false;
+    }
     if (filter === 'all') return true;
     if (filter === 'tools') return ev.type === 'tool_started' || ev.type === 'tool_finished';
     if (filter === 'approvals') return ev.type === 'approval_requested';
@@ -91,21 +106,21 @@ export const App: React.FC = () => {
         <div className="brand">
           <span className="brand-dot" />
           <strong>ForgeDock</strong>
-          <span className="brand-sub">Runtime Console v0.1.11</span>
+          <span className="brand-sub">Runtime Console v0.1.12</span>
         </div>
 
         <nav className="nav-tabs">
+          <button
+            className={`nav-tab ${tab === 'topology' ? 'active' : ''}`}
+            onClick={() => setTab('topology')}
+          >
+            Node Topology & Ops ({nodes.length || 1})
+          </button>
           <button
             className={`nav-tab ${tab === 'stream' ? 'active' : ''}`}
             onClick={() => setTab('stream')}
           >
             Live Stream ({events.length})
-          </button>
-          <button
-            className={`nav-tab ${tab === 'topology' ? 'active' : ''}`}
-            onClick={() => setTab('topology')}
-          >
-            Node Topology & Ops
           </button>
           <button
             className={`nav-tab ${tab === 'diff' ? 'active' : ''}`}
@@ -156,6 +171,18 @@ export const App: React.FC = () => {
                     {f.toUpperCase()}
                   </button>
                 ))}
+                <select
+                  className="select-input"
+                  value={nodeFilter}
+                  onChange={(e) => setNodeFilter(e.target.value)}
+                >
+                  <option value="all">All Nodes</option>
+                  {nodes.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      Node: {n.id}
+                    </option>
+                  ))}
+                </select>
               </div>
               <button className="btn" onClick={() => setEvents([])}>
                 Clear
@@ -218,8 +245,8 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {tab === 'topology' && <TopologyView />}
-        {tab === 'diff' && <DiffViewer />}
+        {tab === 'topology' && <TopologyView onNodesChange={setNodes} />}
+        {tab === 'diff' && <DiffViewer nodes={nodes} />}
         {tab === 'approvals' && (
           <ApprovalPolicyView pendingApprovals={pending} onDecide={handleDecide} />
         )}

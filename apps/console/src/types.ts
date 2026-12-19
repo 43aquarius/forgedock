@@ -57,6 +57,29 @@ export interface SysInfo {
     cpu_pct: number;
     mem_mb: number;
   }>;
+  error?: string;
+}
+
+export interface NodeInvokeResult {
+  node: string;
+  ok: boolean;
+  result?: unknown;
+  error?: string;
+  duration_ms: number;
+}
+
+export interface WindowEntry {
+  pid?: number;
+  process?: string;
+  title?: string;
+}
+
+export interface DockerContainer {
+  id?: string;
+  name?: string;
+  image?: string;
+  state?: string;
+  status?: string;
 }
 
 export interface PendingApproval {

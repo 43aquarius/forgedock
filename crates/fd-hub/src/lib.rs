@@ -130,6 +130,9 @@ pub fn build_router(state: HubState) -> Router {
     let api_routes = Router::new()
         .route("/api/events", get(handle_sse_events))
         .route("/api/nodes", get(handle_list_nodes))
+        .route("/api/nodes/broadcast", post(handle_broadcast_invoke))
+        .route("/api/nodes/{id}/invoke", post(handle_node_invoke))
+        .route("/api/fleet/sysinfo", get(handle_fleet_sys_info))
         .route("/api/sysinfo", get(handle_sys_info))
         .route("/api/git/diff", get(handle_git_diff))
         .route("/api/policy", get(handle_policy_summary))
@@ -183,29 +186,265 @@ async fn handle_list_nodes(State(state): State<HubState>) -> Json<Value> {
     Json(state.nodes.list_nodes().await)
 }
 
-async fn handle_sys_info() -> Json<Value> {
-    let info = tokio::task::spawn_blocking(|| fd_tools_ops::collect_sys_info(5))
+#[derive(Deserialize)]
+struct SysInfoQuery {
+    node: Option<String>,
+    top_processes: Option<usize>,
+}
+
+async fn fetch_node_sys_info(state: &HubState, node_id: &str, top_processes: usize) -> Value {
+    if node_id == "local" {
+        return tokio::task::spawn_blocking(move || fd_tools_ops::collect_sys_info(top_processes))
+            .await
+            .unwrap_or_else(|e| json!({ "error": e.to_string() }));
+    }
+    match state
+        .nodes
+        .invoke_remote(
+            node_id,
+            "console",
+            "ops_sys_info",
+            json!({ "top_processes": top_processes }),
+        )
         .await
-        .unwrap_or_else(|e| json!({ "error": e.to_string() }));
-    Json(info)
+    {
+        Ok(v) => {
+            if let Some(s) = v.as_str() {
+                serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({ "raw": s }))
+            } else {
+                v
+            }
+        }
+        Err(e) => json!({ "error": e.to_string() }),
+    }
+}
+
+async fn handle_sys_info(
+    State(state): State<HubState>,
+    Query(q): Query<SysInfoQuery>,
+) -> Json<Value> {
+    let node_id = q.node.as_deref().unwrap_or("local");
+    let top = q.top_processes.unwrap_or(5).clamp(1, 20);
+    Json(fetch_node_sys_info(&state, node_id, top).await)
+}
+
+async fn handle_fleet_sys_info(
+    State(state): State<HubState>,
+    Query(q): Query<SysInfoQuery>,
+) -> Json<Value> {
+    let top = q.top_processes.unwrap_or(5).clamp(1, 20);
+    let nodes_val = state.nodes.list_nodes().await;
+    let node_ids: Vec<String> = nodes_val
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|n| n.get("id").and_then(|v| v.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_else(|| vec!["local".to_string()]);
+
+    let futs = node_ids.into_iter().map(|nid| {
+        let st = state.clone();
+        async move {
+            let info = fetch_node_sys_info(&st, &nid, top).await;
+            (nid, info)
+        }
+    });
+    let results = futures::future::join_all(futs).await;
+    let mut map = serde_json::Map::new();
+    for (nid, info) in results {
+        map.insert(nid, info);
+    }
+    Json(Value::Object(map))
 }
 
 #[derive(Deserialize)]
 struct GitDiffQuery {
     #[serde(default)]
     staged: bool,
+    node: Option<String>,
 }
 
 async fn handle_git_diff(
     State(state): State<HubState>,
     Query(q): Query<GitDiffQuery>,
 ) -> Json<Value> {
-    match fd_tools_dev::exec_git_status_diff(&state.workspace_root, &json!({ "staged": q.staged }))
-        .await
-    {
-        Ok(diff) => Json(json!({ "diff": diff })),
-        Err(e) => Json(json!({ "error": e.to_string() })),
+    let node_id = q.node.as_deref().unwrap_or("local");
+    let res = if node_id == "local" {
+        fd_tools_dev::exec_git_status_diff(&state.workspace_root, &json!({ "staged": q.staged }))
+            .await
+    } else {
+        state
+            .nodes
+            .invoke_remote(
+                node_id,
+                "console",
+                "git_status_diff",
+                json!({ "staged": q.staged }),
+            )
+            .await
+            .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()))
+    };
+    match res {
+        Ok(diff) => Json(json!({ "node": node_id, "diff": redact_secrets(&diff) })),
+        Err(e) => Json(json!({ "node": node_id, "error": e.to_string() })),
     }
+}
+
+#[derive(Deserialize)]
+struct ConsoleInvokePayload {
+    tool: String,
+    #[serde(default)]
+    args: Value,
+}
+
+#[derive(Deserialize)]
+struct ConsoleBroadcastPayload {
+    nodes: Vec<String>,
+    tool: String,
+    #[serde(default)]
+    args: Value,
+}
+
+const CONSOLE_ALLOWED_TOOLS: &[&str] = &[
+    "ops_sys_info",
+    "ops_docker_ps",
+    "ops_docker_logs",
+    "ops_docker_action",
+    "pc_window_list",
+    "pc_notify",
+    "pc_open",
+    "pc_clipboard",
+    "pc_process_kill",
+    "shell_exec",
+    "git_status_diff",
+];
+
+async fn execute_console_tool_on_node(
+    state: &HubState,
+    node_id: &str,
+    tool: &str,
+    args: Value,
+) -> Value {
+    if !CONSOLE_ALLOWED_TOOLS.contains(&tool) {
+        return json!({
+            "node": node_id,
+            "ok": false,
+            "error": format!("Tool '{}' is not permitted from Console API", tool),
+            "duration_ms": 0
+        });
+    }
+
+    let event_id = format!("evt_{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let risk = state.policy.evaluate(tool, &args);
+    let started = Instant::now();
+    let _ = state.event_tx.send(ConsoleEvent::ToolStarted {
+        event_id: event_id.clone(),
+        session_id: "console".to_string(),
+        node_id: node_id.to_string(),
+        tool: tool.to_string(),
+        risk: format!("{:?}", risk),
+    });
+
+    let exec_res: anyhow::Result<String> = if node_id != "local" {
+        state
+            .nodes
+            .invoke_remote(node_id, "console", tool, args)
+            .await
+            .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()))
+    } else {
+        match tool {
+            "ops_sys_info" => fd_tools_ops::exec_ops_sys_info(&args).await,
+            "ops_docker_ps" => fd_tools_ops::exec_ops_docker_ps(&args).await,
+            "ops_docker_logs" => fd_tools_ops::exec_ops_docker_logs(&args).await,
+            "ops_docker_action" => fd_tools_ops::exec_ops_docker_action(&args).await,
+            "pc_window_list" => fd_tools_ops::exec_pc_window_list().await,
+            "pc_notify" => fd_tools_ops::exec_pc_notify(&args).await,
+            "pc_open" => fd_tools_ops::exec_pc_open(&args).await,
+            "pc_clipboard" => fd_tools_ops::exec_pc_clipboard(&args).await,
+            "pc_process_kill" => fd_tools_ops::exec_pc_process_kill(&args).await,
+            "git_status_diff" => fd_tools_dev::exec_git_status_diff(&state.workspace_root, &args).await,
+            "shell_exec" => {
+                let cmd = args["command"].as_str().unwrap_or("");
+                let timeout = args.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(10).min(20);
+                let cwd = match args.get("cwd").and_then(|v| v.as_str()) {
+                    Some(sub) => match resolve_safe_path(&state.workspace_root, sub) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            let duration_ms = started.elapsed().as_millis() as u64;
+                            return json!({ "node": node_id, "ok": false, "error": e.to_string(), "duration_ms": duration_ms });
+                        }
+                    },
+                    None => state.workspace_root.clone(),
+                };
+                state.jobs.spawn_and_wait(cmd, &cwd, timeout).await.map(|v| v.to_string())
+            }
+            _ => Err(anyhow::anyhow!("Unsupported console tool: {}", tool)),
+        }
+    };
+
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let should_redact = matches!(tool, "shell_exec" | "git_status_diff" | "ops_docker_logs");
+
+    match exec_res {
+        Ok(raw) => {
+            let safe = if should_redact { redact_secrets(&raw) } else { raw };
+            let _ = state.event_tx.send(ConsoleEvent::ToolFinished {
+                event_id,
+                session_id: "console".to_string(),
+                tool: tool.to_string(),
+                ok: true,
+                duration_ms,
+                summary: safe.chars().take(160).collect(),
+            });
+            let parsed = serde_json::from_str::<Value>(&safe).unwrap_or(Value::String(safe));
+            json!({
+                "node": node_id,
+                "ok": true,
+                "result": parsed,
+                "duration_ms": duration_ms
+            })
+        }
+        Err(e) => {
+            let err_text = format!("{:#}", e);
+            let _ = state.event_tx.send(ConsoleEvent::ToolFinished {
+                event_id,
+                session_id: "console".to_string(),
+                tool: tool.to_string(),
+                ok: false,
+                duration_ms,
+                summary: err_text.chars().take(200).collect(),
+            });
+            json!({
+                "node": node_id,
+                "ok": false,
+                "error": err_text,
+                "duration_ms": duration_ms
+            })
+        }
+    }
+}
+
+async fn handle_node_invoke(
+    State(state): State<HubState>,
+    Path(node_id): Path<String>,
+    Json(payload): Json<ConsoleInvokePayload>,
+) -> Json<Value> {
+    Json(execute_console_tool_on_node(&state, &node_id, &payload.tool, payload.args).await)
+}
+
+async fn handle_broadcast_invoke(
+    State(state): State<HubState>,
+    Json(payload): Json<ConsoleBroadcastPayload>,
+) -> Json<Value> {
+    let futs = payload.nodes.into_iter().map(|nid| {
+        let st = state.clone();
+        let tool = payload.tool.clone();
+        let args = payload.args.clone();
+        async move { execute_console_tool_on_node(&st, &nid, &tool, args).await }
+    });
+    let results = futures::future::join_all(futs).await;
+    Json(json!({ "results": results }))
 }
 
 async fn handle_policy_summary(State(state): State<HubState>) -> Json<Value> {
@@ -737,6 +976,54 @@ OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop
             )
             .await.is_ok());
         assert!(handle2.await.unwrap().is_err());
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn console_fleet_sysinfo_and_node_invoke_broadcast_work() {
+        let (base, ws, _) = spawn_test_hub("fleet-token").await;
+        let client = reqwest::Client::new();
+
+        let fleet: Value = client
+            .get(format!("{}/api/fleet/sysinfo", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(fleet.get("local").and_then(|v| v.get("cpu")).is_some());
+
+        let invoke_res: Value = client
+            .post(format!("{}/api/nodes/local/invoke", base))
+            .json(&json!({ "tool": "shell_exec", "args": { "command": "echo multi_node_ok" } }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(invoke_res["ok"], true);
+        assert!(invoke_res["result"].to_string().contains("multi_node_ok"));
+
+        let bcast: Value = client
+            .post(format!("{}/api/nodes/broadcast", base))
+            .json(&json!({
+                "nodes": ["local", "offline-node"],
+                "tool": "shell_exec",
+                "args": { "command": "echo bcast_hi" }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let arr = bcast["results"].as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["ok"], true);
+        assert_eq!(arr[1]["ok"], false);
 
         let _ = std::fs::remove_dir_all(&ws);
     }

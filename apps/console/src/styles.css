@@ -229,3 +229,60 @@ body {
 .regex-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-family: var(--mono); font-size: 12px; color: #f2cc60; }
 .raw-status { text-align: left; margin: 0; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
 .alert-error { padding: 10px 12px; border-radius: 6px; background: rgba(248, 81, 73, 0.14); border: 1px solid var(--danger); color: #ffa198; }
+
+/* Multi-device topology & control deck additions */
+.node-clickable { cursor: pointer; transition: border-color 0.15s ease, transform 0.1s ease; }
+.node-clickable:hover { border-color: var(--accent); }
+.node-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 4px 16px rgba(76, 154, 255, 0.14);
+  background: #16202e;
+}
+.badge-active { background: #1d4ed8; border-color: #2563eb; color: #fff; }
+.mini-metrics { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+.mini-metric-row { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.mini-metric-row > span { width: 58px; flex-shrink: 0; }
+.mini-bar { flex: 1; height: 5px; }
+
+.control-deck {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.action-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.text-input, .select-input {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.text-input { flex: 1; min-width: 220px; }
+.text-input:focus, .select-input:focus { outline: none; border-color: var(--accent); }
+.stack-form { display: flex; flex-direction: column; gap: 8px; }
+
+.result-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+.result-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+}
+.result-ok { border-left: 3px solid var(--success); }
+.result-err { border-left: 3px solid var(--danger); }
+.cmd-output {
+  margin: 8px 0 0;
+  padding: 10px;
+  background: var(--bg);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 280px;
+  overflow: auto;
+}

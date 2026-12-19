@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import type { NodeInfo } from '../types';
 
 interface DiffRow {
   leftNum: number | null;
@@ -104,18 +105,25 @@ function parseUnifiedDiff(raw: string): DiffFile[] {
   return files;
 }
 
-export const DiffViewer: React.FC = () => {
+interface DiffViewerProps {
+  nodes: NodeInfo[];
+}
+
+export const DiffViewer: React.FC<DiffViewerProps> = ({ nodes }) => {
+  const [selectedNode, setSelectedNode] = useState<string>('local');
   const [staged, setStaged] = useState(false);
   const [rawDiff, setRawDiff] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
 
-  const fetchDiff = async (isStaged: boolean) => {
+  const fetchDiff = async (nodeId: string, isStaged: boolean) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/git/diff?staged=${isStaged}`);
+      const res = await fetch(
+        `/api/git/diff?staged=${isStaged}&node=${encodeURIComponent(nodeId)}`
+      );
       const data = await res.json();
       if (data.error) {
         setError(data.error);
@@ -131,16 +139,32 @@ export const DiffViewer: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchDiff(staged);
-  }, [staged]);
+    fetchDiff(selectedNode, staged);
+  }, [selectedNode, staged]);
 
   const files = parseUnifiedDiff(rawDiff);
   const activeFile = files.find((f) => f.path === selectedFile) || files[0] || null;
+  const nodeOptions =
+    nodes.length > 0 ? nodes : [{ id: 'local', os: '', arch: '', status: 'online' }];
 
   return (
     <div className="panel">
       <div className="panel-toolbar">
         <div className="toolbar-left">
+          <select
+            className="select-input"
+            value={selectedNode}
+            onChange={(e) => {
+              setSelectedNode(e.target.value);
+              setSelectedFile(null);
+            }}
+          >
+            {nodeOptions.map((n) => (
+              <option key={n.id} value={n.id}>
+                Node: {n.id} {n.os ? `(${n.os})` : ''}
+              </option>
+            ))}
+          </select>
           <button
             className={`btn ${!staged ? 'btn-primary' : ''}`}
             onClick={() => setStaged(false)}
@@ -154,7 +178,11 @@ export const DiffViewer: React.FC = () => {
             Staged Changes
           </button>
         </div>
-        <button className="btn" onClick={() => fetchDiff(staged)} disabled={loading}>
+        <button
+          className="btn"
+          onClick={() => fetchDiff(selectedNode, staged)}
+          disabled={loading}
+        >
           {loading ? 'Refreshing...' : 'Refresh Diff'}
         </button>
       </div>
@@ -166,7 +194,10 @@ export const DiffViewer: React.FC = () => {
           {rawDiff.trim() ? (
             <pre className="raw-status">{rawDiff}</pre>
           ) : (
-            <span>Workspace is clean — no {staged ? 'staged' : 'unstaged'} diffs.</span>
+            <span>
+              Workspace on <strong>{selectedNode}</strong> is clean — no{' '}
+              {staged ? 'staged' : 'unstaged'} diffs.
+            </span>
           )}
         </div>
       ) : (
@@ -195,7 +226,9 @@ export const DiffViewer: React.FC = () => {
                 <thead>
                   <tr>
                     <th className="ln-col">Old</th>
-                    <th className="code-col">Before ({activeFile.path})</th>
+                    <th className="code-col">
+                      Before ({selectedNode}:{activeFile.path})
+                    </th>
                     <th className="ln-col">New</th>
                     <th className="code-col">After</th>
                   </tr>
