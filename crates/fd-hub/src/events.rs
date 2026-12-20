@@ -40,6 +40,12 @@ pub enum ConsoleEvent {
         tool: String,
         args_summary: String,
     },
+    EmergencyStop {
+        active: bool,
+        reason: String,
+        killed_jobs: usize,
+        rejected_approvals: usize,
+    },
 }
 
 pub async fn handle_sse_events(

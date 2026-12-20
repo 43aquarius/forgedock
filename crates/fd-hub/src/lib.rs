@@ -19,8 +19,16 @@ use fd_tools_dev::job::JobManager;
 use rust_embed::Embed;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::Arc, time::Instant};
-use tokio::sync::broadcast;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex as StdMutex,
+    },
+    time::Instant,
+};
+use tokio::sync::{broadcast, Mutex as AsyncMutex, OwnedMutexGuard};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use uuid::Uuid;
 
@@ -95,6 +103,71 @@ impl AuthTokens {
     }
 }
 
+/// Hub-wide emergency stop latch (modeled after Freefall's `KillSwitch` + `Esc Esc` stop).
+/// When active, all mutating (`L1`/`L2`) tool calls across MCP and Console APIs are blocked,
+/// running background jobs are killed, and pending L2 approvals are rejected.
+#[derive(Default)]
+pub struct KillSwitch {
+    active: AtomicBool,
+    reason: StdMutex<Option<String>>,
+}
+
+impl KillSwitch {
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+
+    pub fn reason(&self) -> Option<String> {
+        self.reason.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn trigger(&self, reason: impl Into<String>) {
+        let msg = reason.into();
+        *self.reason.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+        self.active.store(true, Ordering::SeqCst);
+    }
+
+    pub fn reset(&self) {
+        self.active.store(false, Ordering::SeqCst);
+        *self.reason.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Per-node exclusive acting lock for mutating desktop tools (modeled after Freefall's `ActingLock`).
+/// Prevents concurrent AI sessions from interleaving clicks, drags, or keystrokes on the same node.
+#[derive(Default)]
+pub struct DesktopActingLocks {
+    locks: StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+}
+
+impl DesktopActingLocks {
+    pub fn try_acquire(&self, node_id: &str) -> Option<OwnedMutexGuard<()>> {
+        let lock = {
+            let mut map = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+            map.entry(node_id.to_string())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+                .clone()
+        };
+        lock.try_lock_owned().ok()
+    }
+}
+
+fn is_mutating_desktop_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "desktop_click"
+            | "desktop_type"
+            | "desktop_press"
+            | "desktop_click_at"
+            | "desktop_scroll_at"
+            | "desktop_drag"
+            | "desktop_input_paste"
+            | "desktop_batch"
+            | "desktop_focus_window"
+            | "desktop_close_app"
+    )
+}
+
 #[derive(Clone)]
 pub struct HubState {
     pub workspace_root: PathBuf,
@@ -108,6 +181,8 @@ pub struct HubState {
     pub mcp_proxy: McpAggregator,
     pub event_tx: broadcast::Sender<ConsoleEvent>,
     pub vision_gate: Arc<fd_core::vision::FrameChangeGate>,
+    pub killswitch: Arc<KillSwitch>,
+    pub desktop_locks: Arc<DesktopActingLocks>,
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -212,17 +287,24 @@ pub fn build_router(state: HubState) -> Router {
         .route("/api/jobs/{id}/kill", post(handle_kill_job))
         .route("/api/approvals", get(approval::handle_list_approvals))
         .route("/api/approvals/{id}/decide", post(approval::handle_decide_approval))
+        .route(
+            "/api/emergency-stop",
+            get(handle_get_emergency_stop).post(handle_trigger_emergency_stop),
+        )
+        .route("/api/emergency-stop/reset", post(handle_reset_emergency_stop))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_local_or_bearer,
         ));
 
+    let ks_health = state.killswitch.clone();
     Router::new()
         .route(
             "/health",
             get(move || {
                 let exe = exe_path.clone();
                 let ws = ws_path.clone();
+                let ks = ks_health.clone();
                 async move {
                     Json(json!({
                         "status": "ok",
@@ -232,7 +314,9 @@ pub fn build_router(state: HubState) -> Router {
                         "exe_path": exe,
                         "workspace": ws,
                         "token_isolation": token_isolation,
-                        "node_isolated": node_isolated
+                        "node_isolated": node_isolated,
+                        "emergency_stopped": ks.is_active(),
+                        "emergency_stop_reason": ks.reason()
                     }))
                 }
             }),
@@ -258,6 +342,58 @@ pub fn build_router(state: HubState) -> Router {
 
 async fn handle_list_nodes(State(state): State<HubState>) -> Json<Value> {
     Json(state.nodes.list_nodes().await)
+}
+
+#[derive(Deserialize, Default)]
+struct EmergencyStopPayload {
+    reason: Option<String>,
+}
+
+async fn handle_get_emergency_stop(State(state): State<HubState>) -> Json<Value> {
+    Json(json!({
+        "active": state.killswitch.is_active(),
+        "reason": state.killswitch.reason()
+    }))
+}
+
+async fn handle_trigger_emergency_stop(
+    State(state): State<HubState>,
+    payload: Option<Json<EmergencyStopPayload>>,
+) -> Json<Value> {
+    let reason = payload
+        .and_then(|p| p.0.reason)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Emergency stop triggered by operator".to_string());
+    state.killswitch.trigger(reason.clone());
+    let killed_jobs = state.jobs.kill_all().await;
+    let rejected_approvals = state
+        .approvals
+        .reject_all(&format!("Emergency stop: {}", reason))
+        .await;
+    let _ = state.event_tx.send(ConsoleEvent::EmergencyStop {
+        active: true,
+        reason: reason.clone(),
+        killed_jobs,
+        rejected_approvals,
+    });
+    Json(json!({
+        "ok": true,
+        "active": true,
+        "reason": reason,
+        "killed_jobs": killed_jobs,
+        "rejected_approvals": rejected_approvals
+    }))
+}
+
+async fn handle_reset_emergency_stop(State(state): State<HubState>) -> Json<Value> {
+    state.killswitch.reset();
+    let _ = state.event_tx.send(ConsoleEvent::EmergencyStop {
+        active: false,
+        reason: String::new(),
+        killed_jobs: 0,
+        rejected_approvals: 0,
+    });
+    Json(json!({ "ok": true, "active": false }))
 }
 
 #[derive(Deserialize)]
@@ -411,6 +547,18 @@ async fn execute_console_tool_on_node(
 
     let event_id = format!("evt_{}", &Uuid::new_v4().simple().to_string()[..10]);
     let risk = state.policy.evaluate(tool, &args);
+    if state.killswitch.is_active() && risk != RiskLevel::L0 {
+        let reason = state
+            .killswitch
+            .reason()
+            .unwrap_or_else(|| "Emergency stop active".to_string());
+        return json!({
+            "node": node_id,
+            "ok": false,
+            "error": format!("[EMERGENCY STOP ACTIVE] Tool '{}' blocked: {}", tool, reason),
+            "duration_ms": 0
+        });
+    }
     let started = Instant::now();
     let _ = state.event_tx.send(ConsoleEvent::ToolStarted {
         event_id: event_id.clone(),
@@ -681,6 +829,55 @@ async fn dispatch_tool(
         risk: format!("{:?}", risk),
     });
 
+    if state.killswitch.is_active() && risk != RiskLevel::L0 {
+        let reason = state
+            .killswitch
+            .reason()
+            .unwrap_or_else(|| "Emergency stop active".to_string());
+        let msg = format!(
+            "[EMERGENCY STOP ACTIVE] Mutating tool '{}' on node '{}' is blocked ({}). Reset emergency stop in the Console or via POST /api/emergency-stop/reset to resume.",
+            tool_name, target_node, reason
+        );
+        let _ = state.event_tx.send(ConsoleEvent::ToolFinished {
+            event_id,
+            session_id: session_id.to_string(),
+            tool: tool_name.to_string(),
+            ok: false,
+            duration_ms: started.elapsed().as_millis() as u64,
+            summary: msg.chars().take(200).collect(),
+        });
+        return JsonRpcResponse::ok(
+            id,
+            json!({ "isError": true, "content": [{ "type": "text", "text": msg }] }),
+        );
+    }
+
+    let _desktop_acting_guard = if is_mutating_desktop_tool(tool_name) {
+        match state.desktop_locks.try_acquire(target_node) {
+            Some(guard) => Some(guard),
+            None => {
+                let msg = format!(
+                    "[DESKTOP BUSY] Another desktop action is currently executing on node '{}'. Wait briefly and retry '{}' to avoid interleaved input.",
+                    target_node, tool_name
+                );
+                let _ = state.event_tx.send(ConsoleEvent::ToolFinished {
+                    event_id,
+                    session_id: session_id.to_string(),
+                    tool: tool_name.to_string(),
+                    ok: false,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    summary: msg.chars().take(200).collect(),
+                });
+                return JsonRpcResponse::ok(
+                    id,
+                    json!({ "isError": true, "content": [{ "type": "text", "text": msg }] }),
+                );
+            }
+        }
+    } else {
+        None
+    };
+
     if risk == RiskLevel::L2 {
         let summary = serde_json::to_string(&args).unwrap_or_default();
         if let Err(e) = state
@@ -818,7 +1015,19 @@ async fn dispatch_tool(
 
     match exec_res {
         Ok(raw) => {
-            if matches!(tool_name, "desktop_screenshot" | "pc_screenshot") {
+            if matches!(
+                tool_name,
+                "desktop_screenshot"
+                    | "pc_screenshot"
+                    | "desktop_click"
+                    | "desktop_type"
+                    | "desktop_press"
+                    | "desktop_click_at"
+                    | "desktop_scroll_at"
+                    | "desktop_drag"
+                    | "desktop_input_paste"
+                    | "desktop_batch"
+            ) {
                 let max_edge = args
                     .get("max_edge")
                     .and_then(|v| v.as_u64())
@@ -922,6 +1131,8 @@ mod tests {
             mcp_proxy: McpAggregator::default(),
             event_tx,
             vision_gate: Arc::new(fd_core::vision::FrameChangeGate::default()),
+            killswitch: Arc::new(KillSwitch::default()),
+            desktop_locks: Arc::new(DesktopActingLocks::default()),
         };
         let app = build_router(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1270,6 +1481,113 @@ OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop
         assert!(state.auth.verify_node("nod-secret-003"));
         assert!(!state.auth.verify_node("adm-secret-001"));
         assert!(!state.auth.verify_node("mcp-secret-002"));
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn emergency_stop_blocks_mutations_and_resets_cleanly() {
+        let (base, ws, state) = spawn_test_hub("ks-token").await;
+        let client = reqwest::Client::new();
+
+        // Trigger emergency stop via Console API
+        let trig: Value = client
+            .post(format!("{}/api/emergency-stop", base))
+            .json(&json!({ "reason": "operator Esc Esc" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(trig["active"], true);
+
+        // /health reflects emergency_stopped = true
+        let health: Value = client
+            .get(format!("{}/health", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["emergency_stopped"], true);
+
+        // Mutating L1 MCP tool (fs_write) must be blocked
+        let write_req = json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "fs_write",
+                "arguments": { "path": "blocked.txt", "content": "nope" }
+            }
+        });
+        let write_resp: Value = client
+            .post(format!("{}/mcp", base))
+            .header("Authorization", "Bearer ks-token")
+            .json(&write_req)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(write_resp["result"]["isError"], true);
+        assert!(write_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("EMERGENCY STOP ACTIVE"));
+
+        // Read-only L0 MCP tool (cluster_list_nodes) must STILL succeed
+        let read_req = json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "name": "cluster_list_nodes", "arguments": {} }
+        });
+        let read_resp: Value = client
+            .post(format!("{}/mcp", base))
+            .header("Authorization", "Bearer ks-token")
+            .json(&read_req)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(read_resp["result"].get("isError").is_none());
+
+        // Reset emergency stop and verify fs_write succeeds again
+        let reset: Value = client
+            .post(format!("{}/api/emergency-stop/reset", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reset["active"], false);
+
+        let write_resp2: Value = client
+            .post(format!("{}/mcp", base))
+            .header("Authorization", "Bearer ks-token")
+            .json(&write_req)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(write_resp2["result"].get("isError").is_none());
+
+        // Verify per-node DesktopActingLocks enforces exclusivity
+        let g1 = state.desktop_locks.try_acquire("node-a");
+        assert!(g1.is_some());
+        assert!(state.desktop_locks.try_acquire("node-a").is_none());
+        assert!(state.desktop_locks.try_acquire("node-b").is_some());
+        drop(g1);
+        assert!(state.desktop_locks.try_acquire("node-a").is_some());
 
         let _ = std::fs::remove_dir_all(&ws);
     }

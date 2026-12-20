@@ -262,6 +262,22 @@ impl JobManager {
         }
         Ok(json!({ "job_id": job_id, "status": "killed" }))
     }
+
+    /// Terminate every currently running background job and its process tree (used by Hub emergency stop).
+    pub async fn kill_all(&self) -> usize {
+        let handles: Vec<Arc<JobHandle>> = self.jobs.read().await.values().cloned().collect();
+        let mut killed = 0usize;
+        for handle in handles {
+            let mut inner = handle.inner.lock().await;
+            if inner.status == JobStatus::Running {
+                inner.status = JobStatus::Killed;
+                inner.guard.take();
+                handle.done.notify_waiters();
+                killed += 1;
+            }
+        }
+        killed
+    }
 }
 
 fn spawn_log_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(

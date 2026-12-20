@@ -578,6 +578,45 @@ fn parse_mouse_button(s: Option<&str>) -> agent_desktop_core::MouseButton {
     }
 }
 
+/// Normalize cross-platform key and modifier aliases (inspired by Freefall's `keys.rs`/`keys.py`)
+/// so LLM callers can freely pass `Win+R`, `Command+C`, `Option+Tab`, `Control+Return`, `Esc`, `PgDn`, etc.
+pub fn normalize_key_combo(combo: &str) -> String {
+    combo
+        .split('+')
+        .map(|raw| {
+            let trimmed = raw.trim();
+            match trimmed.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" | "ctl" => "Ctrl".to_string(),
+                "alt" | "option" | "opt" => "Alt".to_string(),
+                "shift" => "Shift".to_string(),
+                "cmd" | "command" => {
+                    if cfg!(target_os = "macos") {
+                        "Cmd".to_string()
+                    } else {
+                        "Meta".to_string()
+                    }
+                }
+                "meta" | "super" | "win" | "windows" | "logo" => "Meta".to_string(),
+                "enter" | "return" | "ret" => "Enter".to_string(),
+                "esc" | "escape" => "Escape".to_string(),
+                "bs" | "bksp" | "backspace" => "Backspace".to_string(),
+                "del" | "delete" => "Delete".to_string(),
+                "ins" | "insert" => "Insert".to_string(),
+                "space" | "spacebar" => "Space".to_string(),
+                "pgup" | "pageup" | "page_up" => "PageUp".to_string(),
+                "pgdn" | "pgdown" | "pagedown" | "page_down" => "PageDown".to_string(),
+                "arrowup" => "Up".to_string(),
+                "arrowdown" => "Down".to_string(),
+                "arrowleft" => "Left".to_string(),
+                "arrowright" => "Right".to_string(),
+                _ => trimmed.to_string(),
+            }
+        })
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
 #[cfg(feature = "embedded")]
 fn parse_modifiers(val: Option<&Value>) -> Vec<agent_desktop_core::Modifier> {
     let Some(arr) = val.and_then(|v| v.as_array()) else {
@@ -587,9 +626,11 @@ fn parse_modifiers(val: Option<&Value>) -> Vec<agent_desktop_core::Modifier> {
         .filter_map(|v| v.as_str())
         .filter_map(|s| match s.to_ascii_lowercase().as_str() {
             "shift" => Some(agent_desktop_core::Modifier::Shift),
-            "ctrl" | "control" => Some(agent_desktop_core::Modifier::Ctrl),
-            "alt" | "option" => Some(agent_desktop_core::Modifier::Alt),
-            "meta" | "cmd" | "command" | "super" => Some(agent_desktop_core::Modifier::Meta),
+            "ctrl" | "control" | "ctl" => Some(agent_desktop_core::Modifier::Ctrl),
+            "alt" | "option" | "opt" => Some(agent_desktop_core::Modifier::Alt),
+            "meta" | "cmd" | "command" | "super" | "win" | "windows" | "logo" => {
+                Some(agent_desktop_core::Modifier::Meta)
+            }
             _ => None,
         })
         .collect()
@@ -925,9 +966,11 @@ fn exec_single_desktop_step(
             Ok(attach_post_action_observation(val, args, adapter_ref, ctx, 350))
         }
         "desktop_press" => {
+            let normalized_combo =
+                normalize_key_combo(args["combo"].as_str().context("missing 'combo'")?);
             let val = press::execute(
                 PressArgs {
-                    combo: args["combo"].as_str().context("missing 'combo'")?.to_string(),
+                    combo: normalized_combo,
                     app: app.map(String::from),
                     window_id: window_id.map(String::from),
                     force: args.get("force").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -1626,5 +1669,15 @@ mod tests {
         ] {
             assert!(is_desktop_tool(name), "missing tool {}", name);
         }
+    }
+
+    #[test]
+    fn normalize_key_combo_maps_cross_platform_aliases() {
+        assert_eq!(normalize_key_combo("Control+Return"), "Ctrl+Enter");
+        assert_eq!(normalize_key_combo("Win+R"), "Meta+R");
+        assert_eq!(normalize_key_combo("Option+Esc"), "Alt+Escape");
+        assert_eq!(normalize_key_combo("Shift+PgDn"), "Shift+PageDown");
+        assert_eq!(normalize_key_combo("Ctrl+Bs"), "Ctrl+Backspace");
+        assert_eq!(normalize_key_combo("Spacebar"), "Space");
     }
 }

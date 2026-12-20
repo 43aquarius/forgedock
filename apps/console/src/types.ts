@@ -1,5 +1,9 @@
 export interface ConsoleEvent {
-  type: 'tool_started' | 'tool_finished' | 'approval_requested' | 'job_log' | string;
+  type: 'tool_started' | 'tool_finished' | 'approval_requested' | 'job_log' | 'emergency_stop' | string;
+  active?: boolean;
+  reason?: string;
+  killed_jobs?: number;
+  rejected_approvals?: number;
   ts?: string;
   event_id?: string;
   session_id?: string;

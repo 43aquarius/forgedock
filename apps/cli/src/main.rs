@@ -341,6 +341,8 @@ async fn start_hub(
         mcp_proxy,
         event_tx,
         vision_gate: Arc::new(fd_core::vision::FrameChangeGate::default()),
+        killswitch: Arc::new(fd_hub::KillSwitch::default()),
+        desktop_locks: Arc::new(fd_hub::DesktopActingLocks::default()),
     };
 
     let app = build_router(state);

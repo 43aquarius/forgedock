@@ -105,6 +105,9 @@ struct RedactionRules {
     github_token: Regex,
     openai_anthropic_key: Regex,
     slack_token: Regex,
+    auth_header: Regex,
+    signed_url_query: Regex,
+    cloud_conn_secret: Regex,
     kv_secret: Regex,
 }
 
@@ -121,6 +124,18 @@ fn redaction_rules() -> &'static RedactionRules {
         openai_anthropic_key: Regex::new(r"\bsk-(?:proj-|ant-[A-Za-z0-9]+-)?[A-Za-z0-9_-]{20,}\b")
             .unwrap(),
         slack_token: Regex::new(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b").unwrap(),
+        auth_header: Regex::new(
+            r"(?i)(\bAuthorization\s*:\s*(?:Bearer|Basic|Token|ApiKey|OAuth|Digest|Hawk|AWS4-HMAC-SHA256|SCRAM-SHA-(?:256|512))\s+)([^\r\n,;\x22']+)",
+        )
+        .unwrap(),
+        signed_url_query: Regex::new(
+            r"(?i)([?&](?:key|api[_-]?key|token|access[_-]?token|sig|signature|auth|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|secret)=)([^&#\s\x22']+)",
+        )
+        .unwrap(),
+        cloud_conn_secret: Regex::new(
+            r"(?i)(\b(?:AccountKey|SharedAccessKey|SharedAccessSignature)=)([^;\s\x22']+)",
+        )
+        .unwrap(),
         kv_secret: Regex::new(
             r#"(?i)((?:^|[\s,{])["']?[A-Z0-9_.-]*(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|PRIVATE_KEY|AUTH_TOKEN|BEARER_TOKEN|CLIENT_SECRET|DB_PASSWORD|PASSWORD)["']?\s*[:=]\s*["']?)([^\s"',}]{8,})(["']?)"#,
         )
@@ -128,13 +143,83 @@ fn redaction_rules() -> &'static RedactionRules {
     })
 }
 
-/// Mask common credentials, private keys, and `.env`-style secret assignments before returning
-/// tool outputs to an LLM or persisting them into artifact storage.
+/// Linear-time URL userinfo scrubber (modeled after Freefall's `redact.py`):
+/// replaces `scheme://user:pass@host` with `scheme://[REDACTED]@host` without regex backtracking.
+fn scrub_url_userinfo(input: &str) -> String {
+    if !input.contains("://") || !input.contains('@') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(scheme_pos) = rest.find("://") {
+        let after_scheme = scheme_pos + 3;
+        out.push_str(&rest[..after_scheme]);
+        let tail = &rest[after_scheme..];
+        let auth_end = tail
+            .find(|c: char| matches!(c, '/' | '?' | '#' | ' ' | '\t' | '\n' | '\r' | '"' | '\'' | '>' | ')'))
+            .unwrap_or(tail.len());
+        let authority = &tail[..auth_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            if at_pos > 0 && !authority[..at_pos].starts_with("[REDACTED") {
+                out.push_str("[REDACTED]@");
+                out.push_str(&authority[at_pos + 1..]);
+            } else {
+                out.push_str(authority);
+            }
+        } else {
+            out.push_str(authority);
+        }
+        rest = &tail[auth_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Scrub live process environment variable values whose names look like secrets (`_API_KEY`, `_KEY`, `_TOKEN`, `_SECRET`).
+fn scrub_runtime_env_secrets(mut text: String) -> String {
+    let mut secrets: Vec<String> = std::env::vars()
+        .filter_map(|(k, v)| {
+            let ku = k.to_ascii_uppercase();
+            let is_secret_name = ku.ends_with("_API_KEY")
+                || ku.ends_with("_KEY")
+                || ku.ends_with("_TOKEN")
+                || ku.ends_with("_SECRET");
+            if is_secret_name && v.len() >= 8 && !v.starts_with("[REDACTED") {
+                Some(v)
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Replace longer secrets first to avoid partial prefix masking.
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()));
+    secrets.dedup();
+    for secret in secrets {
+        if text.contains(&secret) {
+            text = text.replace(&secret, "[REDACTED:ENV_SECRET]");
+        }
+    }
+    text
+}
+
+/// Mask common credentials, private keys, URL credentials, signed URLs, auth headers, live env
+/// secrets, and `.env`-style secret assignments before returning tool outputs to an LLM or
+/// persisting them into artifact storage.
 pub fn redact_secrets(input: &str) -> String {
     let rules = redaction_rules();
     let s = rules
         .pem_private_key
         .replace_all(input, "[REDACTED:PRIVATE_KEY]");
+    let s = scrub_url_userinfo(&s);
+    let s = rules
+        .signed_url_query
+        .replace_all(&s, "${1}[REDACTED]");
+    let s = rules
+        .auth_header
+        .replace_all(&s, "${1}[REDACTED]");
+    let s = rules
+        .cloud_conn_secret
+        .replace_all(&s, "${1}[REDACTED]");
     let s = rules
         .aws_access_key
         .replace_all(&s, "[REDACTED:AWS_ACCESS_KEY]");
@@ -153,7 +238,7 @@ pub fn redact_secrets(input: &str) -> String {
             format!("{}[REDACTED]{}", &caps[1], &caps[3])
         }
     });
-    s.into_owned()
+    scrub_runtime_env_secrets(s.into_owned())
 }
 
 pub struct PolicyEngine {
@@ -434,5 +519,29 @@ mod tests {
         assert!(redacted.contains("[REDACTED:PRIVATE_KEY]"));
         assert!(!redacted.contains("superSecretPass99"));
         assert!(!redacted.contains("MIIEpAIBAAKCAQEA"));
+    }
+
+    #[test]
+    fn redact_secrets_scrubs_urls_headers_signed_queries_and_live_env() {
+        std::env::set_var("FORGEDOCK_TEST_LIVE_SECRET", "LiveEnvSecretValue987654");
+        let sample = concat!(
+            "postgres://admin:S3cr3tP@ss@db.internal:5432/prod\n",
+            "https://storage.example.com/file?X-Amz-Signature=deadbeef123456&key=mysecretkey99&ok=1\n",
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig\n",
+            "AccountKey=Base64AzureStorageKey==;EndpointSuffix=core.windows.net\n",
+            "leaked=LiveEnvSecretValue987654\n"
+        );
+        let redacted = redact_secrets(sample);
+        std::env::remove_var("FORGEDOCK_TEST_LIVE_SECRET");
+
+        assert!(redacted.contains("postgres://[REDACTED]@db.internal:5432/prod"));
+        assert!(!redacted.contains("S3cr3tP@ss"));
+        assert!(redacted.contains("X-Amz-Signature=[REDACTED]"));
+        assert!(redacted.contains("key=[REDACTED]"));
+        assert!(redacted.contains("&ok=1"));
+        assert!(redacted.contains("Authorization: Bearer [REDACTED]"));
+        assert!(redacted.contains("AccountKey=[REDACTED];EndpointSuffix=core.windows.net"));
+        assert!(redacted.contains("leaked=[REDACTED:ENV_SECRET]"));
+        assert!(!redacted.contains("LiveEnvSecretValue987654"));
     }
 }

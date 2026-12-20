@@ -17,6 +17,8 @@ export const App: React.FC = () => {
   const [jobs, setJobs] = useState<JobInfo[]>([]);
   const [tokenIsolation, setTokenIsolation] = useState<boolean | null>(null);
   const [nodeIsolated, setNodeIsolated] = useState<boolean | null>(null);
+  const [emergencyStopped, setEmergencyStopped] = useState<boolean>(false);
+  const [emergencyReason, setEmergencyReason] = useState<string>('');
 
   const refreshNodes = async () => {
     try {
@@ -50,6 +52,8 @@ export const App: React.FC = () => {
       const res = await fetch('/health').then((r) => r.json());
       if (typeof res?.token_isolation === 'boolean') setTokenIsolation(res.token_isolation);
       if (typeof res?.node_isolated === 'boolean') setNodeIsolated(res.node_isolated);
+      if (typeof res?.emergency_stopped === 'boolean') setEmergencyStopped(res.emergency_stopped);
+      if (typeof res?.emergency_stop_reason === 'string') setEmergencyReason(res.emergency_stop_reason);
     } catch {
       // ignore
     }
@@ -74,6 +78,12 @@ export const App: React.FC = () => {
         }
         if (d.type === 'job_log' || d.type === 'tool_finished') {
           refreshJobs();
+        }
+        if (d.type === 'emergency_stop') {
+          setEmergencyStopped(Boolean(d.active));
+          setEmergencyReason(d.reason || '');
+          refreshJobs();
+          refreshPending();
         }
       } catch {
         // ignore malformed event
@@ -100,6 +110,44 @@ export const App: React.FC = () => {
     await refreshJobs();
   };
 
+  const handleEmergencyStop = async (reason = 'Console emergency stop') => {
+    const res = await fetch('/api/emergency-stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason }),
+    }).then((r) => r.json());
+    if (res?.active) {
+      setEmergencyStopped(true);
+      setEmergencyReason(res.reason || reason);
+      refreshJobs();
+      refreshPending();
+    }
+  };
+
+  const handleResumeHub = async () => {
+    await fetch('/api/emergency-stop/reset', { method: 'POST' });
+    setEmergencyStopped(false);
+    setEmergencyReason('');
+  };
+
+  useEffect(() => {
+    let lastEsc = 0;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const now = Date.now();
+      if (now - lastEsc < 600) {
+        lastEsc = 0;
+        if (!emergencyStopped) {
+          void handleEmergencyStop('Double-Esc shortcut triggered');
+        }
+      } else {
+        lastEsc = now;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [emergencyStopped]);
+
   const filteredEvents = events.filter((ev) => {
     if (nodeFilter !== 'all' && ev.node_id && ev.node_id !== nodeFilter) {
       return false;
@@ -119,7 +167,7 @@ export const App: React.FC = () => {
         <div className="brand">
           <span className="brand-dot" />
           <strong>ForgeDock</strong>
-          <span className="brand-sub">Runtime Console v0.1.14</span>
+          <span className="brand-sub">Runtime Console v0.1.15</span>
         </div>
 
         <nav className="nav-tabs">
@@ -151,6 +199,23 @@ export const App: React.FC = () => {
         </nav>
 
         <div className="conn-status">
+          {emergencyStopped ? (
+            <button
+              className="estop-btn resumed"
+              onClick={handleResumeHub}
+              title="Resume mutating tool execution"
+            >
+              RESUME HUB
+            </button>
+          ) : (
+            <button
+              className="estop-btn"
+              onClick={() => handleEmergencyStop('Console emergency stop button')}
+              title="Emergency Stop: kill all running jobs, reject pending L2 approvals, and block all mutations (Shortcut: Esc Esc)"
+            >
+              E-STOP (Esc×2)
+            </button>
+          )}
           {tokenIsolation !== null && (
             <span
               className={`auth-badge ${nodeIsolated ? 'isolated' : 'legacy'}`}
@@ -167,6 +232,18 @@ export const App: React.FC = () => {
           <span>{connected ? 'Live (SSE)' : 'Reconnecting...'}</span>
         </div>
       </header>
+
+      {emergencyStopped && (
+        <div className="estop-banner">
+          <span>
+            <strong>EMERGENCY STOP ACTIVE</strong> — All mutating (L1/L2) tool calls are blocked.
+            {emergencyReason ? ` Reason: ${emergencyReason}` : ''}
+          </span>
+          <button className="btn-xs estop-resume-btn" onClick={handleResumeHub}>
+            Resume Operations
+          </button>
+        </div>
+      )}
 
       {runningJobs.length > 0 && (
         <div className="jobs-banner">

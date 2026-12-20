@@ -131,6 +131,19 @@ impl ApprovalManager {
         let _ = entry.tx.send((decision, note));
         Ok(())
     }
+
+    /// Reject all pending L2 approval prompts immediately (used by Hub emergency stop).
+    pub async fn reject_all(&self, reason: &str) -> usize {
+        let mut map = self.pending.write().await;
+        let drained: Vec<PendingEntry> = map.drain().map(|(_, v)| v).collect();
+        let count = drained.len();
+        for entry in drained {
+            let _ = entry
+                .tx
+                .send((ApprovalDecision::Rejected, Some(reason.to_string())));
+        }
+        count
+    }
 }
 
 pub async fn handle_list_approvals(State(state): State<HubState>) -> Json<Value> {

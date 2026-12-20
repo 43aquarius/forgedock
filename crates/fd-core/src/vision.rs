@@ -151,12 +151,35 @@ pub fn extract_and_compress_mcp_image(
     quality: u8,
 ) -> Option<McpVisualPayload> {
     let mut val: Value = serde_json::from_str(raw_json).ok()?;
-    let obj = val.as_object_mut()?;
+    let root_obj = val.as_object_mut()?;
 
-    let raw_b64 = obj
+    let (target_obj, raw_b64) = if let Some(b64) = root_obj
         .remove("base64")
-        .or_else(|| obj.remove("data"))
-        .and_then(|v| v.as_str().map(|s| s.to_string()))?;
+        .or_else(|| root_obj.remove("data"))
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+    {
+        (root_obj, b64)
+    } else if let Some(nested) = root_obj
+        .get_mut("post_action_screenshot")
+        .and_then(|v| v.as_object_mut())
+    {
+        let b64 = nested
+            .remove("base64")
+            .or_else(|| nested.remove("data"))
+            .and_then(|v| v.as_str().map(|s| s.to_string()))?;
+        (nested, b64)
+    } else if let Some(nested) = root_obj
+        .get_mut("screenshot")
+        .and_then(|v| v.as_object_mut())
+    {
+        let b64 = nested
+            .remove("base64")
+            .or_else(|| nested.remove("data"))
+            .and_then(|v| v.as_str().map(|s| s.to_string()))?;
+        (nested, b64)
+    } else {
+        return None;
+    };
 
     let trimmed = raw_b64.trim();
     if trimmed.is_empty() {
@@ -171,16 +194,16 @@ pub fn extract_and_compress_mcp_image(
     let frame = compress_image_to_jpeg(&decoded, max_edge, quality).ok()?;
     let delta = gate.check(gate_key, &frame.thumbnail, DEFAULT_DIFF_THRESHOLD);
 
-    obj.insert("mime_type".into(), json!("image/jpeg"));
-    obj.insert("orig_width".into(), json!(frame.orig_width));
-    obj.insert("orig_height".into(), json!(frame.orig_height));
-    obj.insert("width".into(), json!(frame.width));
-    obj.insert("height".into(), json!(frame.height));
-    obj.insert("encoded_bytes".into(), json!(frame.jpeg_bytes.len()));
-    obj.insert("frame_seq".into(), json!(delta.seq));
-    obj.insert("changed".into(), json!(delta.changed));
-    obj.insert("diff_score".into(), json!(delta.diff_score));
-    obj.insert("node".into(), json!(node_id));
+    target_obj.insert("mime_type".into(), json!("image/jpeg"));
+    target_obj.insert("orig_width".into(), json!(frame.orig_width));
+    target_obj.insert("orig_height".into(), json!(frame.orig_height));
+    target_obj.insert("width".into(), json!(frame.width));
+    target_obj.insert("height".into(), json!(frame.height));
+    target_obj.insert("encoded_bytes".into(), json!(frame.jpeg_bytes.len()));
+    target_obj.insert("frame_seq".into(), json!(delta.seq));
+    target_obj.insert("changed".into(), json!(delta.changed));
+    target_obj.insert("diff_score".into(), json!(delta.diff_score));
+    target_obj.insert("node".into(), json!(node_id));
 
     let metadata_json = serde_json::to_string_pretty(&val).ok()?;
     let image_base64 = BASE64.encode(&frame.jpeg_bytes);
@@ -270,5 +293,31 @@ mod tests {
         let jpeg_bytes = BASE64.decode(&out.image_base64).unwrap();
         let decoded = image::load_from_memory(&jpeg_bytes).unwrap();
         assert_eq!(decoded.dimensions(), (1280, 720));
+    }
+
+    #[test]
+    fn extract_and_compress_mcp_image_supports_nested_post_action_screenshot() {
+        let png = make_solid_png(1400, 800, [80, 160, 40]);
+        let raw_json = json!({
+            "action": "click",
+            "ok": true,
+            "post_action_screenshot": {
+                "base64": BASE64.encode(&png),
+                "format": "png"
+            }
+        })
+        .to_string();
+
+        let gate = FrameChangeGate::default();
+        let payload =
+            extract_and_compress_mcp_image(&raw_json, &gate, "local:click", "local", 1280, 72)
+                .unwrap();
+        assert_eq!(payload.mime_type, "image/jpeg");
+        assert!(!payload.image_base64.is_empty());
+        let meta: Value = serde_json::from_str(&payload.metadata_json).unwrap();
+        assert_eq!(meta["action"], "click");
+        assert!(meta["post_action_screenshot"].get("base64").is_none());
+        assert_eq!(meta["post_action_screenshot"]["width"], 1280);
+        assert_eq!(meta["post_action_screenshot"]["frame_seq"], 1);
     }
 }
