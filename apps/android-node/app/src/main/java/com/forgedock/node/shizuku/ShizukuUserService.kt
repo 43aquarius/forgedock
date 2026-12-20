@@ -128,8 +128,8 @@ class ShizukuUserService : IShizukuControl.Stub() {
 
     override fun inputText(text: String): Boolean {
         val escaped = text
-            .replace("\", "\\")
-            .replace("'", "'\''")
+            .replace("\\", "\\\\")
+            .replace("'", "'\\''")
         return runShell("input text '$escaped'", 8).first == 0
     }
 
@@ -143,8 +143,7 @@ class ShizukuUserService : IShizukuControl.Stub() {
 
     override fun execShell(command: String, timeoutSec: Int): String {
         val (code, output) = runShell(command, timeoutSec.coerceIn(1, 30))
-        return "EXIT_CODE:$code
-$output"
+        return "EXIT_CODE:$code\n$output"
     }
 
     override fun dumpUiXml(): String {
@@ -167,8 +166,7 @@ $output"
             if (!finished) {
                 proc.destroyForcibly()
                 reader.join(500)
-                return Pair(-1, out.toString("UTF-8") + "
-[timed out]")
+                return Pair(-1, out.toString("UTF-8") + "\n[timed out]")
             }
             reader.join(1000)
             Pair(proc.exitValue(), out.toString("UTF-8"))

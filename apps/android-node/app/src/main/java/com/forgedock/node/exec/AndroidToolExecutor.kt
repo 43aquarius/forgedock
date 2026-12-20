@@ -319,7 +319,7 @@ class AndroidToolExecutor(private val context: Context) {
             Thread.sleep(150)
         }
 
-        val isAsciiSimple = text.all { it.code in 32..126 && it != ''' && it != '"' && it != '$' }
+        val isAsciiSimple = text.all { it.code in 32..126 && it != '\'' && it != '"' && it != '$' }
         val engine = if (shizuku() != null) {
             val sz = shizuku()!!
             if (isAsciiSimple) {
@@ -507,8 +507,7 @@ class AndroidToolExecutor(private val context: Context) {
             val proc = ProcessBuilder("sh", "-c", cmd).redirectErrorStream(true).start()
             val text = proc.inputStream.bufferedReader().readText()
             proc.waitFor(timeout.toLong(), TimeUnit.SECONDS)
-            "EXIT_CODE:${proc.exitValue()}
-$text"
+            "EXIT_CODE:${proc.exitValue()}\n$text"
         }
         return JSONObject().put("status", "exited").put("output", output).toString()
     }

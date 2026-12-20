@@ -109,7 +109,7 @@
 启动成功后会立即打印服务地址、PID、二进制路径与数据库位置：
 
 ```text
-ForgeDock v0.1.17 (Local Mode · Embedded Desktop GUI)
+ForgeDock v0.1.18 (Local Mode · Embedded Desktop GUI)
   PID       : 18420
   Binary    : C:\path\to\forgedock.exe
   Workspace : C:\path\to\your\project

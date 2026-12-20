@@ -46,14 +46,12 @@ class MeshClientService : Service() {
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running
 
-        private val _logs = MutableStateFlow("Ready.
-")
+        private val _logs = MutableStateFlow("Ready.\n")
         val logs: StateFlow<String> = _logs
 
         fun appendLog(msg: String) {
             val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-            val next = "[$ts] $msg
-" + _logs.value
+            val next = "[$ts] $msg\n" + _logs.value
             _logs.value = next.take(4000)
         }
     }
