@@ -1,0 +1,2 @@
+-keep class com.forgedock.node.shizuku.** { *; }
+-keep interface com.forgedock.node.shizuku.** { *; }

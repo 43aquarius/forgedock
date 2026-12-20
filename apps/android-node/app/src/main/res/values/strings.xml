@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">ForgeDock Node</string>
+    <string name="a11y_description">Optional Accessibility engine for ForgeDock Android Node. Leave OFF if using Shizuku Stealth Mode.</string>
+</resources>
