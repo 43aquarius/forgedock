@@ -340,6 +340,7 @@ async fn start_hub(
         skills: SkillLoader::new(skills_dir),
         mcp_proxy,
         event_tx,
+        vision_gate: Arc::new(fd_core::vision::FrameChangeGate::default()),
     };
 
     let app = build_router(state);

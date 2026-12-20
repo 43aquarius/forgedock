@@ -107,6 +107,7 @@ pub struct HubState {
     pub skills: SkillLoader,
     pub mcp_proxy: McpAggregator,
     pub event_tx: broadcast::Sender<ConsoleEvent>,
+    pub vision_gate: Arc<fd_core::vision::FrameChangeGate>,
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -817,6 +818,53 @@ async fn dispatch_tool(
 
     match exec_res {
         Ok(raw) => {
+            if matches!(tool_name, "desktop_screenshot" | "pc_screenshot") {
+                let max_edge = args
+                    .get("max_edge")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(fd_core::vision::DEFAULT_MAX_EDGE as u64) as u32;
+                let jpeg_quality = args
+                    .get("jpeg_quality")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(fd_core::vision::DEFAULT_JPEG_QUALITY as u64) as u8;
+                let target_scope = args
+                    .get("window_id")
+                    .or_else(|| args.get("app"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("screen");
+                let gate_key = format!("{}:{}:{}", target_node, tool_name, target_scope);
+                if let Some(vis) = fd_core::vision::extract_and_compress_mcp_image(
+                    &raw,
+                    &state.vision_gate,
+                    &gate_key,
+                    target_node,
+                    max_edge,
+                    jpeg_quality,
+                ) {
+                    let _ = state.event_tx.send(ConsoleEvent::ToolFinished {
+                        event_id,
+                        session_id: session_id.to_string(),
+                        tool: tool_name.to_string(),
+                        ok: true,
+                        duration_ms,
+                        summary: format!(
+                            "image/jpeg ({} B b64) on {}",
+                            vis.image_base64.len(),
+                            target_node
+                        ),
+                    });
+                    return JsonRpcResponse::ok(
+                        id,
+                        json!({
+                            "content": [
+                                { "type": "text", "text": vis.metadata_json },
+                                { "type": "image", "data": vis.image_base64, "mimeType": vis.mime_type }
+                            ]
+                        }),
+                    );
+                }
+            }
+
             let safe_raw = if should_redact {
                 redact_secrets(&raw)
             } else {
@@ -873,6 +921,7 @@ mod tests {
             skills: SkillLoader::new(ws.join(".forgedock/skills")),
             mcp_proxy: McpAggregator::default(),
             event_tx,
+            vision_gate: Arc::new(fd_core::vision::FrameChangeGate::default()),
         };
         let app = build_router(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

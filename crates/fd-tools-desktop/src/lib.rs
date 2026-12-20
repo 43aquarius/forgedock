@@ -129,7 +129,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
             }),
             json!({
                 "name": "desktop_screenshot",
-                "description": "Capture a screenshot of a specific desktop window (by app or window_id) or display (by screen index) for visual fallback on Electron/Canvas/thin-tree apps. Returns PNG base64 (or saves to output_path) plus window bounds and 0..1000 normalized coordinate metadata.",
+                "description": "Capture a screenshot of a specific desktop window (by app or window_id) or display (by screen index) for visual fallback on Electron/Canvas/thin-tree apps. Returns a downscaled JPEG directly as MCP ImageContent plus window bounds, 0..1000 coordinate metadata, and change-gated frame_seq/changed/diff_score.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -137,7 +137,9 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "app": { "type": "string", "description": "Target application name" },
                         "window_id": { "type": "string", "description": "Target window ID" },
                         "screen": { "type": "integer", "minimum": 0, "description": "Optional display index (cannot combine with app/window_id)" },
-                        "output_path": { "type": "string", "description": "Optional file path to save PNG instead of returning base64" }
+                        "output_path": { "type": "string", "description": "Optional file path to save PNG instead of returning inline MCP ImageContent" },
+                        "max_edge": { "type": "integer", "default": 1280, "minimum": 320, "maximum": 4096, "description": "Max long-edge resolution in pixels" },
+                        "jpeg_quality": { "type": "integer", "default": 72, "minimum": 30, "maximum": 95, "description": "JPEG quality (30..95)" }
                     }
                 }
             }),

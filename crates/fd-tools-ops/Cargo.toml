@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+fd-core = { path = "../fd-core" }
 base64 = { workspace = true }
 bollard = { workspace = true }
 chrono = { workspace = true }

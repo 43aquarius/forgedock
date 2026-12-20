@@ -295,12 +295,14 @@ pub fn core_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "pc_screenshot",
-            "description": "Capture the desktop screen to a PNG under .forgedock/screenshots/ (optionally return base64).",
+            "description": "Capture the desktop screen to a PNG under .forgedock/screenshots/ and return a downscaled JPEG directly as MCP ImageContent (with change-gated frame_seq/changed/diff_score metadata).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "node": { "type": "string" },
-                    "return_base64": { "type": "boolean", "default": false }
+                    "return_base64": { "type": "boolean", "default": true, "description": "Return compressed JPEG as MCP ImageContent (default true)" },
+                    "max_edge": { "type": "integer", "default": 1280, "minimum": 320, "maximum": 4096, "description": "Max long-edge resolution in pixels" },
+                    "jpeg_quality": { "type": "integer", "default": 72, "minimum": 30, "maximum": 95, "description": "JPEG quality (30..95)" }
                 }
             }
         }),

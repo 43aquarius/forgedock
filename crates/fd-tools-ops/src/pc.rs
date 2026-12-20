@@ -28,7 +28,15 @@ pub async fn exec_pc_screenshot(workspace_root: &Path, args: &Value) -> Result<S
     let return_base64 = args
         .get("return_base64")
         .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+        .unwrap_or(true);
+    let max_edge = args
+        .get("max_edge")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(fd_core::vision::DEFAULT_MAX_EDGE as u64) as u32;
+    let jpeg_quality = args
+        .get("jpeg_quality")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(fd_core::vision::DEFAULT_JPEG_QUALITY as u64) as u8;
 
     let shots_dir = workspace_root.join(".forgedock").join("screenshots");
     tokio::fs::create_dir_all(&shots_dir).await?;
@@ -111,8 +119,21 @@ pub async fn exec_pc_screenshot(workspace_root: &Path, args: &Value) -> Result<S
         "status": "ok"
     });
     if return_base64 {
-        payload["mime_type"] = json!("image/png");
-        payload["base64"] = json!(BASE64.encode(&bytes));
+        match fd_core::vision::compress_image_to_jpeg(&bytes, max_edge, jpeg_quality) {
+            Ok(frame) => {
+                payload["mime_type"] = json!("image/jpeg");
+                payload["orig_width"] = json!(frame.orig_width);
+                payload["orig_height"] = json!(frame.orig_height);
+                payload["width"] = json!(frame.width);
+                payload["height"] = json!(frame.height);
+                payload["encoded_bytes"] = json!(frame.jpeg_bytes.len());
+                payload["base64"] = json!(BASE64.encode(&frame.jpeg_bytes));
+            }
+            Err(_) => {
+                payload["mime_type"] = json!("image/png");
+                payload["base64"] = json!(BASE64.encode(&bytes));
+            }
+        }
     }
     Ok(serde_json::to_string_pretty(&payload)?)
 }

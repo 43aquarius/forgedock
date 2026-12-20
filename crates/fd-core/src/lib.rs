@@ -1,3 +1,5 @@
+pub mod vision;
+
 use anyhow::{bail, Context, Result};
 use fd_protocol::RiskLevel;
 use regex::Regex;
