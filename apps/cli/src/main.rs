@@ -1,7 +1,10 @@
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use fd_core::PolicyEngine;
-use fd_hub::{approval::ApprovalManager, build_router, events::ConsoleEvent, mesh::NodeRegistry, HubState};
+use fd_hub::{
+    approval::ApprovalManager, build_router, events::ConsoleEvent, mesh::NodeRegistry, AuthTokens,
+    HubState,
+};
 use fd_mcp_proxy::{
     skills::SkillLoader,
     upstream::{load_mcp_config, McpAggregator, UpstreamServerConfig},
@@ -31,8 +34,18 @@ enum Commands {
         workspace: PathBuf,
         #[arg(long, default_value = "127.0.0.1:8765")]
         listen: SocketAddr,
+        /// Admin token for Hub management APIs (`/api/*`) and fallback default for MCP & Node
         #[arg(long, env = "FORGEDOCK_TOKEN", default_value = "dev-token-change-me")]
         token: String,
+        /// Optional dedicated token for AI MCP clients (`/mcp` & `/mcp/{token}`). Cannot call `/api/*`.
+        #[arg(long, env = "FORGEDOCK_MCP_TOKEN")]
+        mcp_token: Option<String>,
+        /// Optional dedicated token for remote nodes (`/ws/node`). Cannot call `/mcp` or `/api/*`.
+        #[arg(long, env = "FORGEDOCK_NODE_TOKEN")]
+        node_token: Option<String>,
+        /// Auto-generate distinct random MCP and Node tokens at startup if not explicitly provided
+        #[arg(long, default_value_t = false)]
+        auto_split_tokens: bool,
         #[arg(long, default_value = ".forgedock/skills")]
         skills_dir: PathBuf,
         /// Optional JSON file listing upstream stdio MCP servers to mount ({"mcpServers": {...}})
@@ -45,8 +58,18 @@ enum Commands {
     Hub {
         #[arg(long, default_value = "0.0.0.0:8765")]
         listen: SocketAddr,
+        /// Admin token for Hub management APIs (`/api/*`) and fallback default for MCP & Node
         #[arg(long, env = "FORGEDOCK_TOKEN")]
         token: String,
+        /// Optional dedicated token for AI MCP clients (`/mcp` & `/mcp/{token}`). Cannot call `/api/*`.
+        #[arg(long, env = "FORGEDOCK_MCP_TOKEN")]
+        mcp_token: Option<String>,
+        /// Optional dedicated token for remote nodes (`/ws/node`). Cannot call `/mcp` or `/api/*`.
+        #[arg(long, env = "FORGEDOCK_NODE_TOKEN")]
+        node_token: Option<String>,
+        /// Auto-generate distinct random MCP and Node tokens at startup if not explicitly provided
+        #[arg(long, default_value_t = false)]
+        auto_split_tokens: bool,
         #[arg(long, default_value = ".forgedock/skills")]
         skills_dir: PathBuf,
         /// Optional JSON file listing upstream stdio MCP servers to mount ({"mcpServers": {...}})
@@ -63,8 +86,9 @@ enum Commands {
         id: String,
         #[arg(long, default_value = ".")]
         workspace: PathBuf,
-        #[arg(long, env = "FORGEDOCK_TOKEN")]
-        token: String,
+        /// Node mesh token (reads FORGEDOCK_NODE_TOKEN, falling back to FORGEDOCK_TOKEN)
+        #[arg(long, env = "FORGEDOCK_NODE_TOKEN")]
+        token: Option<String>,
     },
 }
 
@@ -80,6 +104,46 @@ fn normalize_workspace(path: PathBuf) -> Result<PathBuf> {
         }
     }
     Ok(canon)
+}
+
+fn resolve_auth_tokens(
+    admin_token: String,
+    mcp_token: Option<String>,
+    node_token: Option<String>,
+    auto_split_tokens: bool,
+) -> (AuthTokens, Option<String>, Option<String>) {
+    let mut generated_mcp = None;
+    let mut generated_node = None;
+
+    let resolved_mcp = match mcp_token.filter(|s| !s.trim().is_empty()) {
+        Some(t) => t,
+        None if auto_split_tokens => {
+            let t = AuthTokens::generate_role_token("mcp");
+            generated_mcp = Some(t.clone());
+            t
+        }
+        None => admin_token.clone(),
+    };
+
+    let resolved_node = match node_token.filter(|s| !s.trim().is_empty()) {
+        Some(t) => t,
+        None if auto_split_tokens => {
+            let t = AuthTokens::generate_role_token("node");
+            generated_node = Some(t.clone());
+            t
+        }
+        None => admin_token.clone(),
+    };
+
+    (
+        AuthTokens {
+            admin_token,
+            mcp_token: resolved_mcp,
+            node_token: resolved_node,
+        },
+        generated_mcp,
+        generated_node,
+    )
 }
 
 #[tokio::main]
@@ -98,24 +162,73 @@ async fn main() -> Result<()> {
             workspace,
             listen,
             token,
+            mcp_token,
+            node_token,
+            auto_split_tokens,
             skills_dir,
             mcp_config,
             enable_desktop,
         } => {
             let ws = normalize_workspace(workspace)?;
-            start_hub("local", ws, listen, token, skills_dir, mcp_config, enable_desktop).await?;
+            let (auth, gen_mcp, gen_node) =
+                resolve_auth_tokens(token, mcp_token, node_token, auto_split_tokens);
+            start_hub(
+                "local",
+                ws,
+                listen,
+                auth,
+                gen_mcp,
+                gen_node,
+                skills_dir,
+                mcp_config,
+                enable_desktop,
+            )
+            .await?;
         }
         Commands::Hub {
             listen,
             token,
+            mcp_token,
+            node_token,
+            auto_split_tokens,
             skills_dir,
             mcp_config,
             enable_desktop,
         } => {
             let ws = normalize_workspace(std::env::current_dir()?)?;
-            start_hub("hub", ws, listen, token, skills_dir, mcp_config, enable_desktop).await?;
+            let (auth, gen_mcp, gen_node) =
+                resolve_auth_tokens(token, mcp_token, node_token, auto_split_tokens);
+            start_hub(
+                "hub",
+                ws,
+                listen,
+                auth,
+                gen_mcp,
+                gen_node,
+                skills_dir,
+                mcp_config,
+                enable_desktop,
+            )
+            .await?;
         }
-        Commands::Node { hub, id, workspace, token } => {
+        Commands::Node {
+            hub,
+            id,
+            workspace,
+            token,
+        } => {
+            let resolved_token = token
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    std::env::var("FORGEDOCK_TOKEN")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .ok_or_else(|| {
+                    anyhow!(
+                        "Missing node token: pass --token or set FORGEDOCK_NODE_TOKEN (or legacy FORGEDOCK_TOKEN)"
+                    )
+                })?;
             let ws = normalize_workspace(workspace)?;
             if let Err(e) = fd_tools_desktop::init_desktop_runtime() {
                 tracing::warn!("Desktop runtime init warning: {}", e);
@@ -127,13 +240,13 @@ async fn main() -> Result<()> {
             println!("  Node ID   : {}", id);
             println!("  Hub URL   : {}", hub);
             println!("  PID       : {}", std::process::id());
-    println!("  Binary    : {}", exe_display);
+            println!("  Binary    : {}", exe_display);
             println!("  Workspace : {}", ws.display());
             println!("Connecting to Hub... (Press Ctrl+C to stop)");
             run_node_loop(RunnerConfig {
                 hub_ws_url: hub,
                 node_id: id,
-                token,
+                token: resolved_token,
                 workspace_root: ws,
             })
             .await?;
@@ -142,11 +255,14 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn start_hub(
     mode: &str,
     workspace_root: PathBuf,
     listen: SocketAddr,
-    token: String,
+    auth: AuthTokens,
+    generated_mcp: Option<String>,
+    generated_node: Option<String>,
     skills_dir: PathBuf,
     mcp_config: Option<PathBuf>,
     enable_desktop: bool,
@@ -209,12 +325,13 @@ async fn start_hub(
     }
 
     let mounted = mcp_proxy.mounted_ids().await;
-
+    let is_split = auth.is_split();
+    let node_isolated = auth.is_node_isolated();
 
     let ws_display = workspace_root.display().to_string();
     let state = HubState {
         workspace_root,
-        bearer_token: token,
+        auth,
         storage,
         policy: Arc::new(PolicyEngine::default()),
         jobs: JobManager::new(Some(job_log_tx)),
@@ -239,7 +356,20 @@ async fn start_hub(
     println!("  Console   : http://{}/", listen);
     println!("  Health    : http://{}/health", listen);
     println!("  MCP URL   : http://{}/mcp  (Bearer Header)", listen);
-    println!("  MCP Web   : http://{}/mcp/<YOUR_TOKEN>  (Path Auth)", listen);
+    println!("  MCP Web   : http://{}/mcp/<MCP_TOKEN>  (Path Auth)", listen);
+    if node_isolated {
+        println!("  Auth Mode : Role-Isolated (Nodes cannot access /mcp or /api/*)");
+    } else if is_split {
+        println!("  Auth Mode : Partial Role Split (check --node-token & --mcp-token)");
+    } else {
+        println!("  Auth Mode : Legacy Single-Token (use --node-token or --auto-split-tokens to isolate nodes)");
+    }
+    if let Some(t) = generated_mcp {
+        println!("  MCP Token : {}  (auto-generated, /mcp only)", t);
+    }
+    if let Some(t) = generated_node {
+        println!("  Node Token: {}  (auto-generated, /ws/node only)", t);
+    }
     println!("  PID       : {}", std::process::id());
     println!("  Binary    : {}", exe_display);
     println!("  Database  : {}", db_display);

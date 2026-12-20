@@ -108,7 +108,7 @@ pub async fn handle_node_ws(
     Query(q): Query<NodeConnectQuery>,
     State(state): State<HubState>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    if !fd_core::constant_time_eq(q.token.as_bytes(), state.bearer_token.as_bytes()) {
+    if !state.auth.verify_node(&q.token) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     Ok(ws.on_upgrade(move |socket| serve_node_socket(socket, q, state)))

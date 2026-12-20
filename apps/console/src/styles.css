@@ -65,7 +65,25 @@ body {
   font-weight: 700;
 }
 
-.conn-status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.conn-status { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.auth-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.auth-badge.isolated {
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(52, 211, 153, 0.1);
+}
+.auth-badge.legacy {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.35);
+  background: rgba(251, 191, 36, 0.1);
+}
 .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .status-dot.online { background: var(--success); }
 .status-dot.offline { background: var(--danger); }

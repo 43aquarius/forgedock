@@ -28,10 +28,77 @@ use uuid::Uuid;
 #[folder = "../../apps/console/dist"]
 struct ConsoleAssets;
 
+/// Role-scoped authentication tokens for least-privilege isolation across Hub planes.
+///
+/// - `admin_token`: Full management access to `/api/*` (approvals, node invoke/broadcast, jobs)
+///   and `/mcp`.
+/// - `mcp_token`: AI client access to `/mcp` and `/mcp/{token}` only (cannot call `/api/*`
+///   management endpoints when split from `admin_token`).
+/// - `node_token`: Remote mesh node registration on `/ws/node` only (cannot call `/mcp` or
+///   `/api/*` when split from `admin_token` and `mcp_token`).
+#[derive(Clone, Debug)]
+pub struct AuthTokens {
+    pub admin_token: String,
+    pub mcp_token: String,
+    pub node_token: String,
+}
+
+impl AuthTokens {
+    /// Legacy single-token mode (backward compatible): all three planes share one token.
+    pub fn single(token: impl Into<String>) -> Self {
+        let t = token.into();
+        Self {
+            admin_token: t.clone(),
+            mcp_token: t.clone(),
+            node_token: t,
+        }
+    }
+
+    /// Generate a cryptographically random role-prefixed token (256-bit UUIDv4 hex entropy).
+    pub fn generate_role_token(prefix: &str) -> String {
+        format!(
+            "fd_{}_{}{}",
+            prefix,
+            Uuid::new_v4().simple(),
+            Uuid::new_v4().simple()
+        )
+    }
+
+    /// True if either `node_token` or `mcp_token` is separated from `admin_token`.
+    pub fn is_split(&self) -> bool {
+        !constant_time_eq(self.node_token.as_bytes(), self.admin_token.as_bytes())
+            || !constant_time_eq(self.mcp_token.as_bytes(), self.admin_token.as_bytes())
+    }
+
+    /// True if remote nodes cannot authenticate to `/api/*` or `/mcp`.
+    pub fn is_node_isolated(&self) -> bool {
+        !constant_time_eq(self.node_token.as_bytes(), self.admin_token.as_bytes())
+            && !constant_time_eq(self.node_token.as_bytes(), self.mcp_token.as_bytes())
+    }
+
+    pub fn verify_admin(&self, candidate: &str) -> bool {
+        !self.admin_token.is_empty()
+            && constant_time_eq(candidate.as_bytes(), self.admin_token.as_bytes())
+    }
+
+    pub fn verify_mcp(&self, candidate: &str) -> bool {
+        let mcp_match = !self.mcp_token.is_empty()
+            && constant_time_eq(candidate.as_bytes(), self.mcp_token.as_bytes());
+        let admin_match = !self.admin_token.is_empty()
+            && constant_time_eq(candidate.as_bytes(), self.admin_token.as_bytes());
+        mcp_match || admin_match
+    }
+
+    pub fn verify_node(&self, candidate: &str) -> bool {
+        !self.node_token.is_empty()
+            && constant_time_eq(candidate.as_bytes(), self.node_token.as_bytes())
+    }
+}
+
 #[derive(Clone)]
 pub struct HubState {
     pub workspace_root: PathBuf,
-    pub bearer_token: String,
+    pub auth: AuthTokens,
     pub storage: Storage,
     pub policy: Arc<PolicyEngine>,
     pub jobs: JobManager,
@@ -68,7 +135,7 @@ fn is_loopback_origin(origin: &HeaderValue) -> bool {
     }
 }
 
-fn has_valid_bearer(headers: &HeaderMap, expected_token: &str) -> bool {
+fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -78,12 +145,11 @@ fn has_valid_bearer(headers: &HeaderMap, expected_token: &str) -> bool {
                 .eq_ignore_ascii_case("bearer")
                 .then_some(token.trim())
         })
-        .map(|tok| constant_time_eq(tok.as_bytes(), expected_token.as_bytes()))
-        .unwrap_or(false)
 }
 
 /// Protect `/api/*` management endpoints:
-/// - Always allow requests carrying a valid Bearer token (constant-time verified).
+/// - Always allow requests carrying a valid `admin_token` Bearer token (constant-time verified).
+///   `mcp_token` and `node_token` are strictly rejected on `/api/*` when isolated.
 /// - Otherwise allow only direct local loopback requests (no `X-Forwarded-For`, loopback `Host`,
 ///   and absent or loopback `Origin`), keeping the embedded console and Tauri app seamless while
 ///   blocking cross-origin CSRF, DNS rebinding, and unauthenticated remote/proxied access.
@@ -93,7 +159,10 @@ async fn require_local_or_bearer(
     next: Next,
 ) -> Result<Response, StatusCode> {
     let headers = req.headers();
-    if has_valid_bearer(headers, &state.bearer_token) {
+    if extract_bearer(headers)
+        .map(|tok| state.auth.verify_admin(tok))
+        .unwrap_or(false)
+    {
         return Ok(next.run(req).await);
     }
 
@@ -126,6 +195,8 @@ pub fn build_router(state: HubState) -> Router {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
     let ws_path = state.workspace_root.display().to_string();
+    let token_isolation = state.auth.is_split();
+    let node_isolated = state.auth.is_node_isolated();
 
     let api_routes = Router::new()
         .route("/api/events", get(handle_sse_events))
@@ -158,7 +229,9 @@ pub fn build_router(state: HubState) -> Router {
                         "desktop_embedded": desktop_embedded,
                         "pid": std::process::id(),
                         "exe_path": exe,
-                        "workspace": ws
+                        "workspace": ws,
+                        "token_isolation": token_isolation,
+                        "node_isolated": node_isolated
                     }))
                 }
             }),
@@ -524,10 +597,12 @@ async fn process_mcp_request(
     path_token: Option<String>,
     req: JsonRpcRequest,
 ) -> Response {
-    let bearer_ok = has_valid_bearer(&headers, &state.bearer_token);
+    let bearer_ok = extract_bearer(&headers)
+        .map(|tok| state.auth.verify_mcp(tok))
+        .unwrap_or(false);
     let path_ok = path_token
         .as_deref()
-        .map(|t| constant_time_eq(t.as_bytes(), state.bearer_token.as_bytes()))
+        .map(|t| state.auth.verify_mcp(t))
         .unwrap_or(false);
 
     if !bearer_ok && !path_ok {
@@ -782,14 +857,14 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
 
-    async fn spawn_test_hub(token: &str) -> (String, PathBuf, HubState) {
+    async fn spawn_test_hub_with_auth(auth: AuthTokens) -> (String, PathBuf, HubState) {
         let ws = std::env::temp_dir().join(format!("fd_hub_test_{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&ws).unwrap();
         let storage = Storage::connect("sqlite::memory:").await.unwrap();
         let (event_tx, _) = broadcast::channel(64);
         let state = HubState {
             workspace_root: ws.clone(),
-            bearer_token: token.to_string(),
+            auth,
             storage,
             policy: Arc::new(PolicyEngine::default()),
             jobs: JobManager::new(None),
@@ -806,6 +881,10 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         (format!("http://{}", addr), ws, state)
+    }
+
+    async fn spawn_test_hub(token: &str) -> (String, PathBuf, HubState) {
+        spawn_test_hub_with_auth(AuthTokens::single(token)).await
     }
 
     #[tokio::test]
@@ -1024,6 +1103,124 @@ OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop
         assert_eq!(arr.len(), 2);
         assert_eq!(arr[0]["ok"], true);
         assert_eq!(arr[1]["ok"], false);
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn role_scoped_tokens_isolate_node_mcp_and_admin_endpoints() {
+        let auth = AuthTokens {
+            admin_token: "adm-secret-001".to_string(),
+            mcp_token: "mcp-secret-002".to_string(),
+            node_token: "nod-secret-003".to_string(),
+        };
+        let (base, ws, state) = spawn_test_hub_with_auth(auth).await;
+        let client = reqwest::Client::new();
+        let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}});
+
+        // /health reports token_isolation = true and node_isolated = true without leaking tokens
+        let health: Value = client
+            .get(format!("{}/health", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["token_isolation"], true);
+        assert_eq!(health["node_isolated"], true);
+        let health_str = health.to_string();
+        assert!(!health_str.contains("adm-secret-001"));
+        assert!(!health_str.contains("mcp-secret-002"));
+        assert!(!health_str.contains("nod-secret-003"));
+
+        // 1. node_token MUST be rejected on /mcp (both Bearer and Path) and /api/*
+        let r_node_mcp_bearer = client
+            .post(format!("{}/mcp", base))
+            .header("Authorization", "Bearer nod-secret-003")
+            .json(&ping)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_node_mcp_bearer.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let r_node_mcp_path = client
+            .post(format!("{}/mcp/nod-secret-003", base))
+            .json(&ping)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_node_mcp_path.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let r_node_api = client
+            .get(format!("{}/api/approvals", base))
+            .header("X-Forwarded-For", "198.51.100.7")
+            .header("Authorization", "Bearer nod-secret-003")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_node_api.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // 2. mcp_token MUST succeed on /mcp (Bearer & Path) but be rejected on /api/*
+        let r_mcp_ok = client
+            .post(format!("{}/mcp", base))
+            .header("Authorization", "Bearer mcp-secret-002")
+            .json(&ping)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_mcp_ok.status(), reqwest::StatusCode::OK);
+
+        let r_mcp_path_ok = client
+            .post(format!("{}/mcp/mcp-secret-002", base))
+            .json(&ping)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_mcp_path_ok.status(), reqwest::StatusCode::OK);
+
+        let r_mcp_api_blocked = client
+            .get(format!("{}/api/approvals", base))
+            .header("X-Forwarded-For", "198.51.100.7")
+            .header("Authorization", "Bearer mcp-secret-002")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_mcp_api_blocked.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let r_mcp_invoke_blocked = client
+            .post(format!("{}/api/nodes/local/invoke", base))
+            .header("X-Forwarded-For", "198.51.100.7")
+            .header("Authorization", "Bearer mcp-secret-002")
+            .json(&json!({ "tool": "shell_exec", "args": { "command": "echo hi" } }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_mcp_invoke_blocked.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // 3. admin_token MUST succeed on both /api/* and /mcp
+        let r_admin_api = client
+            .get(format!("{}/api/approvals", base))
+            .header("X-Forwarded-For", "198.51.100.7")
+            .header("Authorization", "Bearer adm-secret-001")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_admin_api.status(), reqwest::StatusCode::OK);
+
+        let r_admin_mcp = client
+            .post(format!("{}/mcp", base))
+            .header("Authorization", "Bearer adm-secret-001")
+            .json(&ping)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_admin_mcp.status(), reqwest::StatusCode::OK);
+
+        // 4. Node token verification accepts ONLY node_token
+        assert!(state.auth.verify_node("nod-secret-003"));
+        assert!(!state.auth.verify_node("adm-secret-001"));
+        assert!(!state.auth.verify_node("mcp-secret-002"));
 
         let _ = std::fs::remove_dir_all(&ws);
     }

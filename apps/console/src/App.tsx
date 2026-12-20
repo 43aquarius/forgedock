@@ -15,6 +15,8 @@ export const App: React.FC = () => {
   const [nodes, setNodes] = useState<NodeInfo[]>([]);
   const [pending, setPending] = useState<PendingApproval[]>([]);
   const [jobs, setJobs] = useState<JobInfo[]>([]);
+  const [tokenIsolation, setTokenIsolation] = useState<boolean | null>(null);
+  const [nodeIsolated, setNodeIsolated] = useState<boolean | null>(null);
 
   const refreshNodes = async () => {
     try {
@@ -43,7 +45,18 @@ export const App: React.FC = () => {
     }
   };
 
+  const refreshHealth = async () => {
+    try {
+      const res = await fetch('/health').then((r) => r.json());
+      if (typeof res?.token_isolation === 'boolean') setTokenIsolation(res.token_isolation);
+      if (typeof res?.node_isolated === 'boolean') setNodeIsolated(res.node_isolated);
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
+    refreshHealth();
     refreshNodes();
     refreshPending();
     refreshJobs();
@@ -106,7 +119,7 @@ export const App: React.FC = () => {
         <div className="brand">
           <span className="brand-dot" />
           <strong>ForgeDock</strong>
-          <span className="brand-sub">Runtime Console v0.1.12</span>
+          <span className="brand-sub">Runtime Console v0.1.13</span>
         </div>
 
         <nav className="nav-tabs">
@@ -138,6 +151,18 @@ export const App: React.FC = () => {
         </nav>
 
         <div className="conn-status">
+          {tokenIsolation !== null && (
+            <span
+              className={`auth-badge ${nodeIsolated ? 'isolated' : 'legacy'}`}
+              title={
+                nodeIsolated
+                  ? 'Role-scoped tokens active: remote nodes cannot access /mcp or /api/*'
+                  : 'Single-token mode: remote nodes share the Hub token. Use --node-token or --auto-split-tokens to isolate.'
+              }
+            >
+              {nodeIsolated ? 'Token Isolation: ON' : 'Single-Token'}
+            </span>
+          )}
           <span className={`status-dot ${connected ? 'online' : 'offline'}`} />
           <span>{connected ? 'Live (SSE)' : 'Reconnecting...'}</span>
         </div>

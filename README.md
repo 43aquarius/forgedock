@@ -109,7 +109,7 @@ Point `--workspace` to the project folder you want the AI to work in and set a s
 Once started, ForgeDock prints its diagnostic banner with endpoints, PID, binary path, and SQLite database path:
 
 ```text
-ForgeDock v0.1.12 (Local Mode · Embedded Desktop GUI)
+ForgeDock v0.1.13 (Local Mode · Embedded Desktop GUI)
   PID       : 18420
   Binary    : /path/to/forgedock
   Workspace : /path/to/your/project
