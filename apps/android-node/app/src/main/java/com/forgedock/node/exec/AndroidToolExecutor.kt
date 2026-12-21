@@ -144,25 +144,21 @@ class AndroidToolExecutor(private val context: Context) {
         val maxEdge = args.optInt("max_edge", 1280).coerceIn(320, 4096)
         val quality = args.optInt("jpeg_quality", 72).coerceIn(30, 95)
 
-        // 1. Prefer Shizuku screencap (stealth: works with Accessibility OFF!)
+        // 1. Prefer Shizuku in-process JPEG screencap (stealth: works with Accessibility OFF & stays <1MB Binder limit)
         shizuku()?.let { sz ->
-            val pngBytes = runCatching { sz.takeScreenshotPng() }.getOrNull()
-            if (pngBytes != null && pngBytes.isNotEmpty()) {
-                val bmp = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
-                if (bmp != null) {
-                    val (jpeg, w, h) = try {
-                        compressBitmapToJpeg(bmp, maxEdge, quality)
-                    } finally {
-                        bmp.recycle()
-                    }
-                    return JSONObject().apply {
-                        put("status", "ok")
-                        put("engine", "shizuku")
-                        put("coord_space", "0..1000")
-                        put("width", w)
-                        put("height", h)
-                        put("base64", Base64.encodeToString(jpeg, Base64.NO_WRAP))
-                    }
+            val jpegBytes = runCatching { sz.takeScreenshotJpeg(maxEdge, quality) }.getOrNull()
+            if (jpegBytes != null && jpegBytes.isNotEmpty()) {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts)
+                val w = opts.outWidth.coerceAtLeast(1)
+                val h = opts.outHeight.coerceAtLeast(1)
+                return JSONObject().apply {
+                    put("status", "ok")
+                    put("engine", "shizuku")
+                    put("coord_space", "0..1000")
+                    put("width", w)
+                    put("height", h)
+                    put("base64", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
                 }
             }
         }

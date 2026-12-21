@@ -80,7 +80,7 @@
             android:layout_height="44dp"
             android:layout_marginTop="4dp"
             android:background="#1E293B"
-            android:hint="wss://dedede.eu.cc/ws/node"
+            android:hint="wss://your-hub.example.com/ws/node"
             android:inputType="textUri"
             android:paddingHorizontal="12dp"
             android:textColor="#F8FAFC"

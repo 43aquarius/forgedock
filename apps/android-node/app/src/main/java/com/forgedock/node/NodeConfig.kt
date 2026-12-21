@@ -25,7 +25,7 @@ object NodeConfig {
         val modeName = sp.getString("engine_mode", EngineMode.AUTO.name) ?: EngineMode.AUTO.name
         val mode = runCatching { EngineMode.valueOf(modeName) }.getOrDefault(EngineMode.AUTO)
         return NodeSettings(
-            hubUrl = sp.getString("hub_url", "wss://dedede.eu.cc/ws/node") ?: "wss://dedede.eu.cc/ws/node",
+            hubUrl = sp.getString("hub_url", "") ?: "",
             nodeId = sp.getString("node_id", defaultId) ?: defaultId,
             token = sp.getString("token", "") ?: "",
             engineMode = mode

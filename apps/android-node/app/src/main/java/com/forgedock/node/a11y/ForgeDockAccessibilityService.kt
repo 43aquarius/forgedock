@@ -57,7 +57,7 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         val hashBuilder = StringBuilder()
 
         fun walk(node: AccessibilityNodeInfo?, depth: Int): JSONObject? {
-            if (node == null || depth > maxDepth) return null
+            if (node == null || depth > maxDepth || counter.get() >= 250) return null
             val rect = Rect()
             node.getBoundsInScreen(rect)
             val text = node.text?.toString()?.trim().orEmpty()

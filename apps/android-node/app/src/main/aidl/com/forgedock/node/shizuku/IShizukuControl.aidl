@@ -10,4 +10,5 @@ interface IShizukuControl {
     byte[] takeScreenshotPng() = 6;
     String execShell(String command, int timeoutSec) = 7;
     String dumpUiXml() = 8;
+    byte[] takeScreenshotJpeg(int maxEdge, int quality) = 9;
 }

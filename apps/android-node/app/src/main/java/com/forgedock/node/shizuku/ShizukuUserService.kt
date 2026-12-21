@@ -1,5 +1,7 @@
 package com.forgedock.node.shizuku
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.hardware.input.InputManager
 import android.os.SystemClock
 import android.view.InputDevice
@@ -139,6 +141,32 @@ class ShizukuUserService : IShizukuControl.Stub() {
         proc.inputStream.use { it.copyTo(out) }
         proc.waitFor(10, TimeUnit.SECONDS)
         return out.toByteArray()
+    }
+
+    override fun takeScreenshotJpeg(maxEdge: Int, quality: Int): ByteArray {
+        val png = takeScreenshotPng()
+        if (png.isEmpty()) return ByteArray(0)
+        val bmp = BitmapFactory.decodeByteArray(png, 0, png.size) ?: return ByteArray(0)
+        return try {
+            val origW = bmp.width
+            val origH = bmp.height
+            val longEdge = maxOf(origW, origH)
+            val capped = maxEdge.coerceIn(320, 2048)
+            val scaled = if (longEdge > capped && longEdge > 0) {
+                val ratio = capped.toFloat() / longEdge.toFloat()
+                val nw = (origW * ratio).toInt().coerceAtLeast(1)
+                val nh = (origH * ratio).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(bmp, nw, nh, true)
+            } else {
+                bmp
+            }
+            val jpegOut = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 92), jpegOut)
+            if (scaled !== bmp) scaled.recycle()
+            jpegOut.toByteArray()
+        } finally {
+            bmp.recycle()
+        }
     }
 
     override fun execShell(command: String, timeoutSec: Int): String {

@@ -1,15 +1,28 @@
 package com.forgedock.node.mesh
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.forgedock.node.EngineMode
 import com.forgedock.node.NodeConfig
+import com.forgedock.node.a11y.ForgeDockAccessibilityService
 import com.forgedock.node.exec.AndroidToolExecutor
+import com.forgedock.node.shizuku.ShizukuManager
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,6 +52,8 @@ class MeshClientService : Service() {
         const val ACTION_STOP = "com.forgedock.node.STOP"
         private const val CH_ID = "forgedock_mesh_channel"
         private const val NOTIF_ID = 1001
+        private const val A11Y_COMPONENT =
+            "com.forgedock.node/com.forgedock.node.a11y.ForgeDockAccessibilityService"
 
         private val _status = MutableStateFlow("Disconnected")
         val status: StateFlow<String> = _status
@@ -58,12 +73,18 @@ class MeshClientService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connectJob: Job? = null
+    @Volatile
     private var activeWs: WebSocket? = null
+    @Volatile
+    private var activeClosedSignal: CompletableDeferred<Unit>? = null
     private lateinit var executor: AndroidToolExecutor
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val httpClient by lazy {
         OkHttpClient.Builder()
-            .pingInterval(20, TimeUnit.SECONDS)
+            .pingInterval(15, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .build()
     }
@@ -72,6 +93,7 @@ class MeshClientService : Service() {
         super.onCreate()
         executor = AndroidToolExecutor(applicationContext)
         createNotificationChannel()
+        registerNetworkMonitor()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -88,9 +110,91 @@ class MeshClientService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        unregisterNetworkMonitor()
         stopMesh()
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun registerNetworkMonitor() {
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (_running.value && activeWs == null) {
+                        appendLog("Network available, triggering reconnect...")
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    if (_running.value) {
+                        appendLog("Network lost, resetting stale socket...")
+                        activeWs?.cancel()
+                        activeClosedSignal?.complete(Unit)
+                    }
+                }
+            }
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkMonitor() {
+        val cb = networkCallback ?: return
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.unregisterNetworkCallback(cb)
+        }
+        networkCallback = null
+    }
+
+    private fun ensureAccessibilitySelfHeal(mode: EngineMode) {
+        if (mode == EngineMode.SHIZUKU_ONLY) return
+        if (ForgeDockAccessibilityService.instance != null) return
+
+        // Strategy 1: Direct Settings.Secure write if WRITE_SECURE_SETTINGS was granted via ADB
+        val hasWss = ContextCompat.checkSelfPermission(
+            applicationContext,
+            Manifest.permission.WRITE_SECURE_SETTINGS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasWss) {
+            runCatching {
+                val cur = Settings.Secure.getString(
+                    contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ).orEmpty()
+                val next = when {
+                    cur.isBlank() -> A11Y_COMPONENT
+                    cur.contains(A11Y_COMPONENT) -> cur
+                    else -> "$cur:$A11Y_COMPONENT"
+                }
+                Settings.Secure.putString(
+                    contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    next
+                )
+                Settings.Secure.putInt(contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+                appendLog("Self-healed Accessibility via WRITE_SECURE_SETTINGS")
+            }
+            return
+        }
+
+        // Strategy 2: Re-enable via bound Shizuku UID 2000 shell
+        ShizukuManager.ensureBound(applicationContext)?.let { sz ->
+            runCatching {
+                val cmd = "CUR=\$(settings get secure enabled_accessibility_services); " +
+                    "if [ \"\$CUR\" = \"null\" ] || [ -z \"\$CUR\" ]; then NEW='$A11Y_COMPONENT'; " +
+                    "elif echo \"\$CUR\" | grep -q '$A11Y_COMPONENT'; then NEW=\"\$CUR\"; " +
+                    "else NEW=\"\$CUR:$A11Y_COMPONENT\"; fi; " +
+                    "settings put secure enabled_accessibility_services \"\$NEW\"; " +
+                    "settings put secure accessibility_enabled 1"
+                sz.execShell(cmd, 4)
+                appendLog("Self-healed Accessibility via Shizuku")
+            }
+        }
     }
 
     private fun startMeshLoop() {
@@ -108,6 +212,8 @@ class MeshClientService : Service() {
                     break
                 }
 
+                ensureAccessibilitySelfHeal(cfg.engineMode)
+
                 val arch = Build.SUPPORTED_ABIS.firstOrNull() ?: "aarch64"
                 val url = buildString {
                     append(cfg.hubUrl.trimEnd('/'))
@@ -117,7 +223,8 @@ class MeshClientService : Service() {
                     append("&token=").append(URLEncoder.encode(cfg.token, "UTF-8"))
                 }
 
-                val closedSignal = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val closedSignal = CompletableDeferred<Unit>()
+                activeClosedSignal = closedSignal
                 _status.value = "Connecting to ${cfg.hubUrl}..."
                 appendLog("Connecting as '${cfg.nodeId}' (${cfg.engineMode.name})...")
 
@@ -150,28 +257,37 @@ class MeshClientService : Service() {
                 })
                 activeWs = ws
 
-                // Periodic ForgeDock Heartbeat while connected
+                // Periodic ForgeDock Heartbeat + half-open detection + Accessibility self-heal
                 val hbJob = launch {
                     while (isActive && !closedSignal.isCompleted) {
-                        delay(25_000)
+                        delay(20_000)
+                        if (closedSignal.isCompleted) break
                         val hb = JSONObject().apply {
                             put("type", "heartbeat")
                             put("node_id", cfg.nodeId)
                             put("ts", System.currentTimeMillis() / 1000L)
                         }
-                        ws.send(hb.toString())
+                        val sent = runCatching { ws.send(hb.toString()) }.getOrDefault(false)
+                        if (!sent) {
+                            appendLog("Heartbeat failed (half-open socket), reconnecting...")
+                            ws.cancel()
+                            closedSignal.complete(Unit)
+                            break
+                        }
+                        ensureAccessibilitySelfHeal(NodeConfig.load(applicationContext).engineMode)
                     }
                 }
 
                 closedSignal.await()
                 hbJob.cancel()
                 activeWs = null
+                activeClosedSignal = null
 
                 if (!_running.value) break
                 _status.value = "Reconnecting in ${backoffMs / 1000}s..."
                 updateNotification("Reconnecting...")
                 delay(backoffMs)
-                backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+                backoffMs = (backoffMs * 2).coerceAtMost(20_000L)
             }
             _status.value = "Disconnected"
         }
@@ -202,7 +318,12 @@ class MeshClientService : Service() {
                 resp.put("content", e.message ?: e.javaClass.simpleName)
                 appendLog("<- $tool ERR: ${e.message}")
             }
-            ws.send(resp.toString())
+            val ok = runCatching { ws.send(resp.toString()) }.getOrDefault(false)
+            if (!ok) {
+                appendLog("Send failed for $tool, forcing reconnect...")
+                ws.cancel()
+                activeClosedSignal?.complete(Unit)
+            }
         }
     }
 
@@ -211,6 +332,8 @@ class MeshClientService : Service() {
         connectJob?.cancel()
         activeWs?.close(1000, "User stopped")
         activeWs = null
+        activeClosedSignal?.complete(Unit)
+        activeClosedSignal = null
         _status.value = "Disconnected"
     }
 
