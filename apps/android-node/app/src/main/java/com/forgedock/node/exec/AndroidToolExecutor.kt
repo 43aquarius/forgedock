@@ -37,6 +37,7 @@ import com.forgedock.node.shizuku.IShizukuControl
 import com.forgedock.node.shizuku.ShizukuManager
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -181,7 +182,11 @@ class AndroidToolExecutor(private val context: Context) {
                     sz.injectSwipeHuman(sx1, sy1, sx2, sy2, 260, 0, 0)
                     Thread.sleep(450)
                     sz.unlockWithPin(pin)
-                    Thread.sleep(650)
+                    // Poll up to 1200ms to accommodate slower OEM unlock animations (e.g. MIUI 14)
+                    for (step in 0 until 12) {
+                        Thread.sleep(100)
+                        if (!km.isKeyguardLocked) break
+                    }
                     if (km.isKeyguardLocked) {
                         unlockFailedLockout.set(true)
                         MeshClientService.appendLog("Auto-unlock failed; paused to prevent PIN lockout")
@@ -277,9 +282,41 @@ class AndroidToolExecutor(private val context: Context) {
         }.toString()
     }
 
+    private fun saveScreenshotIfRequested(jpegBytes: ByteArray, outputPath: String, out: JSONObject) {
+        if (outputPath.isEmpty()) return
+        val target = File(outputPath)
+        val directOk = runCatching {
+            target.parentFile?.mkdirs()
+            target.writeBytes(jpegBytes)
+            true
+        }.getOrDefault(false)
+        if (directOk) {
+            out.put("saved_path", target.absolutePath)
+            return
+        }
+        val tmpDir = context.externalCacheDir ?: context.cacheDir
+        val tmp = File(tmpDir, "fd_shot_${System.currentTimeMillis()}.jpg")
+        runCatching {
+            tmp.writeBytes(jpegBytes)
+            val qTmp = "'" + tmp.absolutePath.replace("'", "'\\''") + "'"
+            val qDst = "'" + outputPath.replace("'", "'\\''") + "'"
+            val parentDir = target.parent
+            val mkdirCmd = if (!parentDir.isNullOrEmpty()) {
+                "mkdir -p '" + parentDir.replace("'", "'\\''") + "' && "
+            } else ""
+            val sz = shizuku() ?: throw IllegalStateException("Shizuku unavailable for output_path fallback")
+            sz.execShell("${mkdirCmd}cp $qTmp $qDst && chmod 644 $qDst", 5)
+            out.put("saved_path", outputPath)
+        }.onFailure { e ->
+            out.put("save_error", e.message ?: "write failed")
+        }
+        runCatching { tmp.delete() }
+    }
+
     private fun execScreenshot(args: JSONObject): JSONObject {
         val maxEdge = args.optInt("max_edge", 1280).coerceIn(320, 4096)
         val quality = args.optInt("jpeg_quality", 72).coerceIn(30, 95)
+        val outputPath = args.optString("output_path", "").trim()
         val displayId = resolveDisplayId(args)
         ensureScreenReady(displayId, allowUnlock = true)
 
@@ -299,6 +336,7 @@ class AndroidToolExecutor(private val context: Context) {
                     put("width", w)
                     put("height", h)
                     put("base64", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
+                    saveScreenshotIfRequested(jpegBytes, outputPath, this)
                 }
             }
         }
@@ -313,6 +351,7 @@ class AndroidToolExecutor(private val context: Context) {
                 put("width", w)
                 put("height", h)
                 put("base64", Base64.encodeToString(jpeg, Base64.NO_WRAP))
+                saveScreenshotIfRequested(jpeg, outputPath, this)
             }
         }
 
