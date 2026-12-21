@@ -11,8 +11,8 @@ android {
         applicationId = "com.forgedock.node"
         minSdk = 26
         targetSdk = 34
-        versionCode = 20
-        versionName = "0.1.20"
+        versionCode = 21
+        versionName = "0.1.21"
     }
 
     buildFeatures {

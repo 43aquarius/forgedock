@@ -536,7 +536,7 @@ class AndroidToolExecutor(private val context: Context) {
             return maybeAttachPostScreenshot(res, args, 350)
         }
 
-        val isAsciiSimple = text.all { it.code in 32..126 && it != ''' && it != '"' && it != '$' }
+        val isAsciiSimple = text.all { it.code in 32..126 && it != '\'' && it != '"' && it != '$' }
         val engine = if (shizuku() != null) {
             val sz = shizuku()!!
             if (isAsciiSimple) {
