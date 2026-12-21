@@ -44,6 +44,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class MeshClientService : Service() {
 
@@ -52,8 +53,9 @@ class MeshClientService : Service() {
         const val ACTION_STOP = "com.forgedock.node.STOP"
         private const val CH_ID = "forgedock_mesh_channel"
         private const val NOTIF_ID = 1001
-        private const val A11Y_COMPONENT =
+        const val A11Y_COMPONENT =
             "com.forgedock.node/com.forgedock.node.a11y.ForgeDockAccessibilityService"
+        private const val ON_DEMAND_IDLE_MS = 60_000L
 
         private val _status = MutableStateFlow("Disconnected")
         val status: StateFlow<String> = _status
@@ -64,10 +66,67 @@ class MeshClientService : Service() {
         private val _logs = MutableStateFlow("Ready.\n")
         val logs: StateFlow<String> = _logs
 
+        private val lastA11yUseMs = AtomicLong(0L)
+
+        fun markA11yUsed() {
+            lastA11yUseMs.set(System.currentTimeMillis())
+        }
+
         fun appendLog(msg: String) {
             val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
             val next = "[$ts] $msg\n" + _logs.value
             _logs.value = next.take(4000)
+        }
+
+        fun setAccessibilityEnabled(context: Context, enable: Boolean): Boolean {
+            val hasWss = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_SECURE_SETTINGS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasWss) {
+                return runCatching {
+                    val cur = Settings.Secure.getString(
+                        context.contentResolver,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                    ).orEmpty()
+                    val parts = cur.split(":").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+                    if (enable) {
+                        if (!parts.contains(A11Y_COMPONENT)) parts.add(A11Y_COMPONENT)
+                    } else {
+                        parts.removeAll { it == A11Y_COMPONENT }
+                    }
+                    val next = parts.joinToString(":")
+                    Settings.Secure.putString(
+                        context.contentResolver,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        next
+                    )
+                    if (enable) {
+                        Settings.Secure.putInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+                    } else if (next.isEmpty()) {
+                        Settings.Secure.putInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
+                    }
+                    true
+                }.getOrDefault(false)
+            }
+
+            val sz = ShizukuManager.ensureBound(context) ?: return false
+            return runCatching {
+                val cmd = if (enable) {
+                    "CUR=\$(settings get secure enabled_accessibility_services); " +
+                        "if [ \"\$CUR\" = \"null\" ] || [ -z \"\$CUR\" ]; then NEW='$A11Y_COMPONENT'; " +
+                        "elif echo \"\$CUR\" | grep -q '$A11Y_COMPONENT'; then NEW=\"\$CUR\"; " +
+                        "else NEW=\"\$CUR:$A11Y_COMPONENT\"; fi; " +
+                        "settings put secure enabled_accessibility_services \"\$NEW\"; " +
+                        "settings put secure accessibility_enabled 1"
+                } else {
+                    "CUR=\$(settings get secure enabled_accessibility_services); " +
+                        "NEW=\$(echo \"\$CUR\" | tr ':' '\\n' | grep -v '^$A11Y_COMPONENT\$' | paste -sd ':' -); " +
+                        "settings put secure enabled_accessibility_services \"\$NEW\""
+                }
+                sz.execShell(cmd, 4)
+                true
+            }.getOrDefault(false)
         }
     }
 
@@ -110,6 +169,7 @@ class MeshClientService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        executor.releaseVirtualDisplay()
         unregisterNetworkMonitor()
         stopMesh()
         scope.cancel()
@@ -151,48 +211,26 @@ class MeshClientService : Service() {
         networkCallback = null
     }
 
-    private fun ensureAccessibilitySelfHeal(mode: EngineMode) {
-        if (mode == EngineMode.SHIZUKU_ONLY) return
-        if (ForgeDockAccessibilityService.instance != null) return
+    private fun maintainAccessibilityPolicy() {
+        val cfg = NodeConfig.load(applicationContext)
+        if (cfg.engineMode == EngineMode.SHIZUKU_ONLY) return
 
-        // Strategy 1: Direct Settings.Secure write if WRITE_SECURE_SETTINGS was granted via ADB
-        val hasWss = ContextCompat.checkSelfPermission(
-            applicationContext,
-            Manifest.permission.WRITE_SECURE_SETTINGS
-        ) == PackageManager.PERMISSION_GRANTED
-        if (hasWss) {
-            runCatching {
-                val cur = Settings.Secure.getString(
-                    contentResolver,
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                ).orEmpty()
-                val next = when {
-                    cur.isBlank() -> A11Y_COMPONENT
-                    cur.contains(A11Y_COMPONENT) -> cur
-                    else -> "$cur:$A11Y_COMPONENT"
+        if (cfg.onDemandA11y) {
+            if (ForgeDockAccessibilityService.instance != null) {
+                val last = lastA11yUseMs.get()
+                val idleMs = if (last > 0L) System.currentTimeMillis() - last else ON_DEMAND_IDLE_MS
+                if (idleMs >= ON_DEMAND_IDLE_MS) {
+                    if (setAccessibilityEnabled(applicationContext, false)) {
+                        appendLog("On-demand Accessibility idle 60s -> OFF (stealth)")
+                    }
                 }
-                Settings.Secure.putString(
-                    contentResolver,
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                    next
-                )
-                Settings.Secure.putInt(contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
-                appendLog("Self-healed Accessibility via WRITE_SECURE_SETTINGS")
             }
             return
         }
 
-        // Strategy 2: Re-enable via bound Shizuku UID 2000 shell
-        ShizukuManager.ensureBound(applicationContext)?.let { sz ->
-            runCatching {
-                val cmd = "CUR=\$(settings get secure enabled_accessibility_services); " +
-                    "if [ \"\$CUR\" = \"null\" ] || [ -z \"\$CUR\" ]; then NEW='$A11Y_COMPONENT'; " +
-                    "elif echo \"\$CUR\" | grep -q '$A11Y_COMPONENT'; then NEW=\"\$CUR\"; " +
-                    "else NEW=\"\$CUR:$A11Y_COMPONENT\"; fi; " +
-                    "settings put secure enabled_accessibility_services \"\$NEW\"; " +
-                    "settings put secure accessibility_enabled 1"
-                sz.execShell(cmd, 4)
-                appendLog("Self-healed Accessibility via Shizuku")
+        if (ForgeDockAccessibilityService.instance == null) {
+            if (setAccessibilityEnabled(applicationContext, true)) {
+                appendLog("Self-healed Accessibility Service")
             }
         }
     }
@@ -212,7 +250,7 @@ class MeshClientService : Service() {
                     break
                 }
 
-                ensureAccessibilitySelfHeal(cfg.engineMode)
+                maintainAccessibilityPolicy()
 
                 val arch = Build.SUPPORTED_ABIS.firstOrNull() ?: "aarch64"
                 val url = buildString {
@@ -257,7 +295,7 @@ class MeshClientService : Service() {
                 })
                 activeWs = ws
 
-                // Periodic ForgeDock Heartbeat + half-open detection + Accessibility self-heal
+                // Periodic ForgeDock Heartbeat + half-open detection + Accessibility policy
                 val hbJob = launch {
                     while (isActive && !closedSignal.isCompleted) {
                         delay(20_000)
@@ -274,7 +312,7 @@ class MeshClientService : Service() {
                             closedSignal.complete(Unit)
                             break
                         }
-                        ensureAccessibilitySelfHeal(NodeConfig.load(applicationContext).engineMode)
+                        maintainAccessibilityPolicy()
                     }
                 }
 

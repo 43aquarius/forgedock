@@ -7,13 +7,16 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.RadioGroup
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.forgedock.node.a11y.ForgeDockAccessibilityService
+import com.forgedock.node.exec.AndroidToolExecutor
 import com.forgedock.node.mesh.MeshClientService
 import com.forgedock.node.shizuku.ShizukuManager
 import kotlinx.coroutines.flow.collectLatest
@@ -29,6 +32,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etHubUrl: EditText
     private lateinit var etNodeId: EditText
     private lateinit var etToken: EditText
+    private lateinit var etUnlockPin: EditText
+    private lateinit var cbOnDemandA11y: CheckBox
+    private lateinit var cbAutoUnlock: CheckBox
     private lateinit var rgEngineMode: RadioGroup
     private lateinit var btnToggleConnect: Button
 
@@ -47,6 +53,9 @@ class MainActivity : AppCompatActivity() {
         etHubUrl = findViewById(R.id.etHubUrl)
         etNodeId = findViewById(R.id.etNodeId)
         etToken = findViewById(R.id.etToken)
+        etUnlockPin = findViewById(R.id.etUnlockPin)
+        cbOnDemandA11y = findViewById(R.id.cbOnDemandA11y)
+        cbAutoUnlock = findViewById(R.id.cbAutoUnlock)
         rgEngineMode = findViewById(R.id.rgEngineMode)
         btnToggleConnect = findViewById(R.id.btnToggleConnect)
 
@@ -54,14 +63,48 @@ class MainActivity : AppCompatActivity() {
         etHubUrl.setText(cfg.hubUrl)
         etNodeId.setText(cfg.nodeId)
         etToken.setText(cfg.token)
+        cbOnDemandA11y.isChecked = cfg.onDemandA11y
+        cbAutoUnlock.isChecked = cfg.autoUnlock
+        refreshPinHint(cfg.hasUnlockPin)
         when (cfg.engineMode) {
             EngineMode.AUTO -> rgEngineMode.check(R.id.rbAuto)
             EngineMode.SHIZUKU_ONLY -> rgEngineMode.check(R.id.rbShizuku)
             EngineMode.ACCESSIBILITY_ONLY -> rgEngineMode.check(R.id.rbA11y)
         }
 
+        cbOnDemandA11y.setOnCheckedChangeListener { _, _ -> saveCurrentSettings(savePin = false) }
+        cbAutoUnlock.setOnCheckedChangeListener { _, _ ->
+            AndroidToolExecutor.resetUnlockLockout()
+            saveCurrentSettings(savePin = false)
+        }
+
+        findViewById<Button>(R.id.btnSavePin).setOnClickListener {
+            val pin = etUnlockPin.text.toString().trim()
+            if (pin.isEmpty()) {
+                Toast.makeText(this, "Please enter lock PIN/password first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val ok = NodeConfig.saveUnlockPin(this, pin)
+            etUnlockPin.setText("")
+            AndroidToolExecutor.resetUnlockLockout()
+            refreshPinHint(ok)
+            Toast.makeText(
+                this,
+                if (ok) "Lock PIN saved (Keystore AES-GCM encrypted)" else "Failed to encrypt PIN",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        findViewById<Button>(R.id.btnClearPin).setOnClickListener {
+            NodeConfig.clearUnlockPin(this)
+            etUnlockPin.setText("")
+            AndroidToolExecutor.resetUnlockLockout()
+            refreshPinHint(false)
+            Toast.makeText(this, "Saved PIN cleared", Toast.LENGTH_SHORT).show()
+        }
+
         btnToggleConnect.setOnClickListener {
-            saveCurrentSettings()
+            saveCurrentSettings(savePin = true)
             if (MeshClientService.running.value) {
                 startService(Intent(this, MeshClientService::class.java).setAction(MeshClientService.ACTION_STOP))
             } else {
@@ -117,11 +160,28 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun saveCurrentSettings() {
+    private fun refreshPinHint(hasPin: Boolean) {
+        etUnlockPin.hint = if (hasPin) {
+            "PIN saved (encrypted) — enter new to replace"
+        } else {
+            "Enter lock screen PIN / password (stored locally)"
+        }
+    }
+
+    private fun saveCurrentSettings(savePin: Boolean) {
         val mode = when (rgEngineMode.checkedRadioButtonId) {
             R.id.rbShizuku -> EngineMode.SHIZUKU_ONLY
             R.id.rbA11y -> EngineMode.ACCESSIBILITY_ONLY
             else -> EngineMode.AUTO
+        }
+        if (savePin) {
+            val pin = etUnlockPin.text.toString().trim()
+            if (pin.isNotEmpty()) {
+                val ok = NodeConfig.saveUnlockPin(this, pin)
+                etUnlockPin.setText("")
+                AndroidToolExecutor.resetUnlockLockout()
+                refreshPinHint(ok)
+            }
         }
         NodeConfig.save(
             this,
@@ -129,7 +189,9 @@ class MainActivity : AppCompatActivity() {
                 hubUrl = etHubUrl.text.toString(),
                 nodeId = etNodeId.text.toString(),
                 token = etToken.text.toString(),
-                engineMode = mode
+                engineMode = mode,
+                onDemandA11y = cbOnDemandA11y.isChecked,
+                autoUnlock = cbAutoUnlock.isChecked
             )
         )
     }

@@ -2,6 +2,7 @@ package com.forgedock.node.exec
 
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityManager
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.ClipData
@@ -10,11 +11,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.BitmapFactory
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.StatFs
 import android.os.SystemClock
 import android.util.Base64
@@ -22,18 +28,35 @@ import android.util.DisplayMetrics
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
+import com.forgedock.node.BuildConfig
 import com.forgedock.node.EngineMode
 import com.forgedock.node.NodeConfig
 import com.forgedock.node.a11y.ForgeDockAccessibilityService
-import com.forgedock.node.a11y.compressBitmapToJpeg
+import com.forgedock.node.mesh.MeshClientService
 import com.forgedock.node.shizuku.IShizukuControl
 import com.forgedock.node.shizuku.ShizukuManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AndroidToolExecutor(private val context: Context) {
+
+    companion object {
+        private val unlockFailedLockout = AtomicBoolean(false)
+
+        fun resetUnlockLockout() {
+            unlockFailedLockout.set(false)
+        }
+    }
+
+    @Volatile
+    private var virtualDisplay: VirtualDisplay? = null
+    @Volatile
+    private var virtualReader: ImageReader? = null
+    @Volatile
+    private var virtualDisplayId: Int = -1
 
     private fun screenSize(): Pair<Int, Int> {
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -47,6 +70,10 @@ class AndroidToolExecutor(private val context: Context) {
         }
     }
 
+    private fun screenDpi(): Int {
+        return context.resources.displayMetrics.densityDpi.coerceIn(160, 640)
+    }
+
     private fun mode(): EngineMode = NodeConfig.load(context).engineMode
 
     private fun shizuku(): IShizukuControl? {
@@ -54,8 +81,26 @@ class AndroidToolExecutor(private val context: Context) {
         return ShizukuManager.ensureBound(context)
     }
 
-    private fun a11y(): ForgeDockAccessibilityService? {
-        if (mode() == EngineMode.SHIZUKU_ONLY) return null
+    private fun a11y(enableOnDemand: Boolean = false): ForgeDockAccessibilityService? {
+        val cfg = NodeConfig.load(context)
+        if (cfg.engineMode == EngineMode.SHIZUKU_ONLY) return null
+        ForgeDockAccessibilityService.instance?.let {
+            MeshClientService.markA11yUsed()
+            return it
+        }
+        if (enableOnDemand && cfg.onDemandA11y) {
+            if (MeshClientService.setAccessibilityEnabled(context, true)) {
+                MeshClientService.appendLog("On-demand Accessibility -> ON")
+                val deadline = SystemClock.uptimeMillis() + 1600L
+                while (SystemClock.uptimeMillis() < deadline) {
+                    ForgeDockAccessibilityService.instance?.let { svc ->
+                        MeshClientService.markA11yUsed()
+                        return svc
+                    }
+                    Thread.sleep(100)
+                }
+            }
+        }
         return ForgeDockAccessibilityService.instance
     }
 
@@ -64,6 +109,89 @@ class AndroidToolExecutor(private val context: Context) {
         val px = ((normX.coerceIn(0.0, 1000.0) / 1000.0) * w).toFloat()
         val py = ((normY.coerceIn(0.0, 1000.0) / 1000.0) * h).toFloat()
         return Pair(px, py)
+    }
+
+    @Synchronized
+    private fun ensureVirtualDisplay(): Int {
+        if (virtualDisplay != null && virtualDisplayId > 0) {
+            return virtualDisplayId
+        }
+        val (w, h) = screenSize()
+        val dpi = screenDpi()
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+        val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+        val vd = dm.createVirtualDisplay("ForgeDockVirtual", w, h, dpi, reader.surface, flags)
+            ?: throw IllegalStateException("Failed to create VirtualDisplay")
+        virtualReader = reader
+        virtualDisplay = vd
+        virtualDisplayId = vd.display.displayId
+        MeshClientService.appendLog("Created VirtualDisplay #$virtualDisplayId (${w}x${h})")
+        return virtualDisplayId
+    }
+
+    @Synchronized
+    fun releaseVirtualDisplay(): Boolean {
+        val had = virtualDisplay != null
+        runCatching { virtualDisplay?.release() }
+        runCatching { virtualReader?.close() }
+        virtualDisplay = null
+        virtualReader = null
+        virtualDisplayId = -1
+        if (had) MeshClientService.appendLog("Released VirtualDisplay")
+        return had
+    }
+
+    private fun resolveDisplayId(args: JSONObject): Int {
+        if (args.optBoolean("virtual_display", false)) {
+            return ensureVirtualDisplay()
+        }
+        val screen = args.optInt("screen", 0)
+        return when {
+            screen <= 0 -> 0
+            screen == 1 -> ensureVirtualDisplay()
+            else -> screen
+        }
+    }
+
+    private fun ensureScreenReady(displayId: Int, allowUnlock: Boolean = true): Boolean {
+        if (displayId > 0) return true
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+
+        if (!km.isKeyguardLocked) {
+            unlockFailedLockout.set(false)
+        }
+
+        val sz = shizuku() ?: return pm.isInteractive && !km.isKeyguardLocked
+
+        if (!pm.isInteractive) {
+            sz.injectKeyEvent(KeyEvent.KEYCODE_WAKEUP)
+            Thread.sleep(380)
+        }
+
+        if (allowUnlock && km.isKeyguardLocked) {
+            val cfg = NodeConfig.load(context)
+            if (cfg.autoUnlock && !unlockFailedLockout.get()) {
+                val pin = NodeConfig.loadUnlockPin(context)
+                if (!pin.isNullOrEmpty()) {
+                    val (sx1, sy1) = toPixel(500.0, 820.0)
+                    val (sx2, sy2) = toPixel(500.0, 260.0)
+                    sz.injectSwipeHuman(sx1, sy1, sx2, sy2, 260, 0, 0)
+                    Thread.sleep(450)
+                    sz.unlockWithPin(pin)
+                    Thread.sleep(650)
+                    if (km.isKeyguardLocked) {
+                        unlockFailedLockout.set(true)
+                        MeshClientService.appendLog("Auto-unlock failed; paused to prevent PIN lockout")
+                        return false
+                    }
+                    MeshClientService.appendLog("Auto-unlocked screen")
+                }
+            }
+        }
+        return !km.isKeyguardLocked
     }
 
     fun execute(tool: String, args: JSONObject): String {
@@ -98,6 +226,9 @@ class AndroidToolExecutor(private val context: Context) {
         val totalGb = stat.totalBytes / (1024.0 * 1024.0 * 1024.0)
         val availGb = stat.availableBytes / (1024.0 * 1024.0 * 1024.0)
         val (w, h) = screenSize()
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        val cfg = NodeConfig.load(context)
 
         val battIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = battIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
@@ -108,13 +239,19 @@ class AndroidToolExecutor(private val context: Context) {
             put("hostname", "${Build.MANUFACTURER} ${Build.MODEL}")
             put("os_name", "Android")
             put("os_version", "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            put("app_version", BuildConfig.VERSION_NAME)
             put("arch", Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a")
             put("uptime_sec", SystemClock.elapsedRealtime() / 1000L)
             put("screen", "${w}x${h}")
+            put("screen_interactive", pm.isInteractive)
+            put("screen_locked", km.isKeyguardLocked)
             put("battery_pct", batteryPct)
-            put("engine_mode", mode().name)
+            put("engine_mode", cfg.engineMode.name)
             put("shizuku_ready", shizuku() != null)
-            put("accessibility_ready", a11y() != null)
+            put("accessibility_ready", ForgeDockAccessibilityService.instance != null)
+            put("on_demand_a11y", cfg.onDemandA11y)
+            put("auto_unlock_ready", cfg.autoUnlock && cfg.hasUnlockPin && !unlockFailedLockout.get())
+            put("virtual_display_id", virtualDisplayId)
             put("cpu", JSONObject().apply {
                 put("cores", Runtime.getRuntime().availableProcessors())
                 put("global_usage_pct", 0.0)
@@ -143,10 +280,12 @@ class AndroidToolExecutor(private val context: Context) {
     private fun execScreenshot(args: JSONObject): JSONObject {
         val maxEdge = args.optInt("max_edge", 1280).coerceIn(320, 4096)
         val quality = args.optInt("jpeg_quality", 72).coerceIn(30, 95)
+        val displayId = resolveDisplayId(args)
+        ensureScreenReady(displayId, allowUnlock = true)
 
-        // 1. Prefer Shizuku in-process JPEG screencap (stealth: works with Accessibility OFF & stays <1MB Binder limit)
+        // 1. Prefer Shizuku in-process JPEG screencap (stealth + supports displayId + <1MB Binder)
         shizuku()?.let { sz ->
-            val jpegBytes = runCatching { sz.takeScreenshotJpeg(maxEdge, quality) }.getOrNull()
+            val jpegBytes = runCatching { sz.takeScreenshotJpegDisplay(maxEdge, quality, displayId) }.getOrNull()
             if (jpegBytes != null && jpegBytes.isNotEmpty()) {
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts)
@@ -155,6 +294,7 @@ class AndroidToolExecutor(private val context: Context) {
                 return JSONObject().apply {
                     put("status", "ok")
                     put("engine", "shizuku")
+                    put("display_id", displayId)
                     put("coord_space", "0..1000")
                     put("width", w)
                     put("height", h)
@@ -164,10 +304,11 @@ class AndroidToolExecutor(private val context: Context) {
         }
 
         // 2. Fallback to Android 11+ AccessibilityService.takeScreenshot
-        a11y()?.takeScreenshotJpeg(maxEdge, quality)?.let { (jpeg, w, h) ->
+        a11y(enableOnDemand = true)?.takeScreenshotJpeg(maxEdge, quality)?.let { (jpeg, w, h) ->
             return JSONObject().apply {
                 put("status", "ok")
                 put("engine", "accessibility")
+                put("display_id", 0)
                 put("coord_space", "0..1000")
                 put("width", w)
                 put("height", h)
@@ -190,11 +331,12 @@ class AndroidToolExecutor(private val context: Context) {
     }
 
     private fun execSnapshot(args: JSONObject): String {
+        ensureScreenReady(0, allowUnlock = true)
         val (w, h) = screenSize()
         val maxDepth = args.optInt("max_depth", 10).coerceIn(1, 25)
         val interactiveOnly = args.optBoolean("interactive_only", true)
 
-        a11y()?.let { svc ->
+        a11y(enableOnDemand = true)?.let { svc ->
             return svc.captureSnapshot(w, h, maxDepth, interactiveOnly).toString()
         }
 
@@ -217,20 +359,37 @@ class AndroidToolExecutor(private val context: Context) {
         val y = args.optDouble("y", -1.0)
         if (x < 0 || y < 0) throw IllegalArgumentException("Missing x/y (0..1000)")
         val count = args.optInt("count", 1).coerceIn(1, 3)
+        val button = args.optString("button", "left").lowercase()
+        val durationMs = args.optInt("duration_ms", 0)
+        val isLongPress = button == "right" || durationMs >= 300
+        val holdMs = if (durationMs >= 300) durationMs else 600
+        val displayId = resolveDisplayId(args)
+        ensureScreenReady(displayId, allowUnlock = true)
         val (px, py) = toPixel(x, y)
 
         val engine = shizuku()?.let { sz ->
-            if (!sz.injectTap(px, py, count)) throw IllegalStateException("Shizuku tap failed")
+            val ok = if (isLongPress) {
+                sz.injectLongPress(px, py, holdMs, displayId)
+            } else {
+                sz.injectTapDisplay(px, py, count, displayId)
+            }
+            if (!ok) throw IllegalStateException("Shizuku tap/long-press failed")
             "shizuku"
-        } ?: a11y()?.let { svc ->
-            if (!svc.clickAtPixel(px, py, count)) throw IllegalStateException("Accessibility gesture tap failed")
+        } ?: a11y(enableOnDemand = true)?.let { svc ->
+            val ok = if (isLongPress) {
+                svc.swipePixel(px, py, px, py, holdMs)
+            } else {
+                svc.clickAtPixel(px, py, count)
+            }
+            if (!ok) throw IllegalStateException("Accessibility gesture tap failed")
             "accessibility"
         } ?: throw IllegalStateException("No control engine active")
 
         val res = JSONObject().apply {
             put("ok", true)
-            put("action", "click_at")
+            put("action", if (isLongPress) "long_press" else "click_at")
             put("engine", engine)
+            put("display_id", displayId)
             put("pixel", JSONArray().put(px.toInt()).put(py.toInt()))
         }
         return maybeAttachPostScreenshot(res, args, 400)
@@ -238,13 +397,14 @@ class AndroidToolExecutor(private val context: Context) {
 
     private fun execClickRef(args: JSONObject): String {
         val refId = args.optString("ref_id", "")
-        val svc = a11y() ?: throw IllegalStateException("desktop_click(ref_id) requires Accessibility snapshot; use desktop_click_at(x,y) in Shizuku Stealth mode")
+        val svc = a11y(enableOnDemand = true)
+            ?: throw IllegalStateException("desktop_click(ref_id) requires Accessibility snapshot; use desktop_click_at(x,y) in Shizuku Stealth mode")
         val cached = svc.getCachedRef(refId) ?: throw IllegalArgumentException("Unknown or stale ref_id: $refId")
         val px = cached.bounds.centerX().toFloat()
         val py = cached.bounds.centerY().toFloat()
 
         val engine = shizuku()?.let { sz ->
-            sz.injectTap(px, py, 1)
+            sz.injectTapDisplay(px, py, 1, 0)
             "shizuku"
         } ?: run {
             if (!svc.clickAtPixel(px, py, 1)) throw IllegalStateException("Tap on $refId failed")
@@ -274,7 +434,7 @@ class AndroidToolExecutor(private val context: Context) {
             "left" -> Pair((x + delta).coerceIn(50.0, 950.0), y)
             else -> Pair(x, (y - delta).coerceIn(50.0, 950.0))
         }
-        return performSwipe(x, y, x2, y2, 260, args)
+        return performSwipe(x, y, x2, y2, 260, 0, args)
     }
 
     private fun execDrag(args: JSONObject): String {
@@ -282,18 +442,60 @@ class AndroidToolExecutor(private val context: Context) {
         val y1 = args.optDouble("from_y", 700.0)
         val x2 = args.optDouble("to_x", 500.0)
         val y2 = args.optDouble("to_y", 300.0)
-        val dur = args.optInt("duration_ms", 320).coerceIn(60, 4000)
-        return performSwipe(x1, y1, x2, y2, dur, args)
+        val dur = args.optInt("duration_ms", 360).coerceIn(60, 4500)
+        val holdMs = args.optInt("hold_ms", 0).coerceIn(0, 2000)
+        return performSwipe(x1, y1, x2, y2, dur, holdMs, args)
     }
 
-    private fun performSwipe(x1: Double, y1: Double, x2: Double, y2: Double, durationMs: Int, args: JSONObject): String {
+    private fun execPinch(args: JSONObject): String {
+        val cxNorm = args.optDouble("cx", args.optDouble("x", 500.0))
+        val cyNorm = args.optDouble("cy", args.optDouble("y", 500.0))
+        val startNorm = args.optDouble("start_dist", 200.0).coerceIn(20.0, 900.0)
+        val endNorm = args.optDouble("end_dist", 500.0).coerceIn(20.0, 900.0)
+        val dur = args.optInt("duration_ms", 420).coerceIn(100, 3000)
+        val displayId = resolveDisplayId(args)
+        ensureScreenReady(displayId, allowUnlock = true)
+
+        val (w, _) = screenSize()
+        val (cx, cy) = toPixel(cxNorm, cyNorm)
+        val startPx = ((startNorm / 1000.0) * w).toFloat()
+        val endPx = ((endNorm / 1000.0) * w).toFloat()
+
+        val sz = shizuku() ?: throw IllegalStateException("Pinch gesture requires Shizuku engine")
+        if (!sz.injectPinch(cx, cy, startPx, endPx, dur, displayId)) {
+            throw IllegalStateException("Shizuku pinch failed")
+        }
+        val res = JSONObject().apply {
+            put("ok", true)
+            put("action", "pinch")
+            put("engine", "shizuku")
+            put("display_id", displayId)
+        }
+        return maybeAttachPostScreenshot(res, args, 350)
+    }
+
+    private fun performSwipe(
+        x1: Double,
+        y1: Double,
+        x2: Double,
+        y2: Double,
+        durationMs: Int,
+        holdMs: Int,
+        args: JSONObject
+    ): String {
+        val displayId = resolveDisplayId(args)
+        ensureScreenReady(displayId, allowUnlock = true)
         val (px1, py1) = toPixel(x1, y1)
         val (px2, py2) = toPixel(x2, y2)
         val engine = shizuku()?.let { sz ->
-            if (!sz.injectSwipe(px1, py1, px2, py2, durationMs)) throw IllegalStateException("Shizuku swipe failed")
+            if (!sz.injectSwipeHuman(px1, py1, px2, py2, durationMs, holdMs, displayId)) {
+                throw IllegalStateException("Shizuku swipe failed")
+            }
             "shizuku"
-        } ?: a11y()?.let { svc ->
-            if (!svc.swipePixel(px1, py1, px2, py2, durationMs)) throw IllegalStateException("Accessibility swipe failed")
+        } ?: a11y(enableOnDemand = true)?.let { svc ->
+            if (!svc.swipePixel(px1, py1, px2, py2, durationMs)) {
+                throw IllegalStateException("Accessibility swipe failed")
+            }
             "accessibility"
         } ?: throw IllegalStateException("No control engine active")
 
@@ -301,6 +503,7 @@ class AndroidToolExecutor(private val context: Context) {
             put("ok", true)
             put("action", "swipe")
             put("engine", engine)
+            put("display_id", displayId)
         }
         return maybeAttachPostScreenshot(res, args, 350)
     }
@@ -308,23 +511,46 @@ class AndroidToolExecutor(private val context: Context) {
     private fun execInputText(args: JSONObject): String {
         val text = args.optString("text", "")
         val refId = args.optString("ref_id", "").ifBlank { null }
+        val displayId = resolveDisplayId(args)
+        ensureScreenReady(displayId, allowUnlock = true)
         val hasCoords = args.has("x") && args.has("y")
         if (hasCoords) {
             val (px, py) = toPixel(args.optDouble("x"), args.optDouble("y"))
-            shizuku()?.injectTap(px, py, 1) ?: a11y()?.clickAtPixel(px, py, 1)
+            shizuku()?.injectTapDisplay(px, py, 1, displayId) ?: a11y(enableOnDemand = true)?.clickAtPixel(px, py, 1)
             Thread.sleep(150)
         }
 
-        val isAsciiSimple = text.all { it.code in 32..126 && it != '\'' && it != '"' && it != '$' }
+        // Prefer already-active Accessibility ACTION_SET_TEXT on main screen (zero clipboard touch)
+        val activeA11y = if (displayId == 0) a11y(enableOnDemand = false) else null
+        if (activeA11y != null && activeA11y.setTextOnFocusedOrRef(refId, text)) {
+            if (args.optBoolean("submit", false)) {
+                Thread.sleep(80)
+                shizuku()?.injectKeyEvent(KeyEvent.KEYCODE_ENTER)
+            }
+            val res = JSONObject().apply {
+                put("ok", true)
+                put("action", "input_text")
+                put("engine", "accessibility_direct")
+                put("length", text.length)
+            }
+            return maybeAttachPostScreenshot(res, args, 350)
+        }
+
+        val isAsciiSimple = text.all { it.code in 32..126 && it != ''' && it != '"' && it != '$' }
         val engine = if (shizuku() != null) {
             val sz = shizuku()!!
             if (isAsciiSimple) {
                 sz.inputText(text)
             } else {
-                // CJK-safe: copy to clipboard and inject hardware KEYCODE_PASTE (279)
+                // CJK-safe: preserve previous clipboard, paste via KEYCODE_PASTE, then restore
+                val prevClip = readClipboardOnMain()
                 setClipboardOnMain(text)
                 Thread.sleep(60)
                 sz.injectKeyEvent(KeyEvent.KEYCODE_PASTE)
+                Thread.sleep(120)
+                if (prevClip.isNotEmpty() && prevClip != text) {
+                    setClipboardOnMain(prevClip)
+                }
             }
             if (args.optBoolean("submit", false)) {
                 Thread.sleep(80)
@@ -332,7 +558,7 @@ class AndroidToolExecutor(private val context: Context) {
             }
             "shizuku"
         } else {
-            val svc = a11y() ?: throw IllegalStateException("No control engine active")
+            val svc = a11y(enableOnDemand = true) ?: throw IllegalStateException("No control engine active")
             if (!svc.setTextOnFocusedOrRef(refId, text)) {
                 setClipboardOnMain(text)
                 throw IllegalStateException("Could not set text directly; copied to clipboard instead")
@@ -352,6 +578,22 @@ class AndroidToolExecutor(private val context: Context) {
     private fun execPress(args: JSONObject): String {
         val combo = args.optString("combo", "").trim()
         val lower = combo.lowercase()
+
+        // Virtual / screen control pseudo-keys
+        if (lower == "close_virtual_display") {
+            val released = releaseVirtualDisplay()
+            return JSONObject().put("ok", true).put("action", "close_virtual_display").put("released", released).toString()
+        }
+        if (lower == "wake") {
+            val sz = shizuku() ?: throw IllegalStateException("Wake requires Shizuku engine")
+            sz.injectKeyEvent(KeyEvent.KEYCODE_WAKEUP)
+            return JSONObject().put("ok", true).put("action", "wake").put("engine", "shizuku").toString()
+        }
+        if (lower == "unlock") {
+            val unlocked = ensureScreenReady(0, allowUnlock = true)
+            return JSONObject().put("ok", unlocked).put("action", "unlock").put("unlocked", unlocked).toString()
+        }
+
         val keyCode = when (lower) {
             "back", "escape", "esc" -> KeyEvent.KEYCODE_BACK
             "home", "meta", "super" -> KeyEvent.KEYCODE_HOME
@@ -373,7 +615,7 @@ class AndroidToolExecutor(private val context: Context) {
             if (keyCode == KeyEvent.KEYCODE_UNKNOWN) throw IllegalArgumentException("Unknown key combo: $combo")
             sz.injectKeyEvent(keyCode)
             "shizuku"
-        } ?: a11y()?.let { svc ->
+        } ?: a11y(enableOnDemand = true)?.let { svc ->
             val global = when (lower) {
                 "back", "escape", "esc" -> AccessibilityService.GLOBAL_ACTION_BACK
                 "home", "meta", "super" -> AccessibilityService.GLOBAL_ACTION_HOME
@@ -408,6 +650,8 @@ class AndroidToolExecutor(private val context: Context) {
                 "click" -> execClickRef(step)
                 "click_at" -> execClickAt(step)
                 "scroll_at" -> execScrollAt(step)
+                "drag" -> execDrag(step)
+                "pinch" -> execPinch(step)
                 "type", "input_paste" -> execInputText(step)
                 "press" -> execPress(step)
                 "wait" -> Thread.sleep(step.optLong("ms", 300L).coerceIn(0L, 5000L))
@@ -449,18 +693,60 @@ class AndroidToolExecutor(private val context: Context) {
         return JSONObject().put("ok", true).put("package", pkg).put("output", out).toString()
     }
 
+    private fun resolvePackageByLabel(labelOrPkg: String): String {
+        val pm = context.packageManager
+        if (pm.getLaunchIntentForPackage(labelOrPkg) != null) return labelOrPkg
+        val query = labelOrPkg.lowercase()
+        val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val infos = pm.queryIntentActivities(launchIntent, 0)
+        var partialMatch: String? = null
+        for (ri in infos) {
+            val label = ri.loadLabel(pm).toString().lowercase()
+            val pkg = ri.activityInfo.packageName
+            if (label == query) return pkg
+            if (partialMatch == null && (label.contains(query) || pkg.lowercase().contains(query))) {
+                partialMatch = pkg
+            }
+        }
+        return partialMatch ?: labelOrPkg
+    }
+
     private fun execOpen(args: JSONObject): String {
-        val target = args.optString("target", "").trim()
-        if (target.isEmpty()) throw IllegalArgumentException("Missing 'target'")
-        val intent = if (target.startsWith("http://") || target.startsWith("https://")) {
-            Intent(Intent.ACTION_VIEW, Uri.parse(target))
+        val rawTarget = args.optString("target", "").trim()
+        if (rawTarget.isEmpty()) throw IllegalArgumentException("Missing 'target'")
+        val displayId = resolveDisplayId(args)
+        ensureScreenReady(displayId, allowUnlock = true)
+
+        val isUri = rawTarget.contains("://")
+        val resolved = if (isUri) rawTarget else resolvePackageByLabel(rawTarget)
+
+        // 1. Prefer Shizuku `am start` to bypass Android 14 / MIUI Background Activity Launch (BAL)
+        shizuku()?.let { sz ->
+            if (sz.launchApp(resolved, displayId)) {
+                return JSONObject()
+                    .put("ok", true)
+                    .put("opened", resolved)
+                    .put("engine", "shizuku")
+                    .put("display_id", displayId)
+                    .toString()
+            }
+        }
+
+        // 2. Fallback to Context.startActivity
+        val intent = if (isUri) {
+            Intent(Intent.ACTION_VIEW, Uri.parse(resolved))
         } else {
-            context.packageManager.getLaunchIntentForPackage(target)
-                ?: throw IllegalArgumentException("App package not found: $target")
+            context.packageManager.getLaunchIntentForPackage(resolved)
+                ?: throw IllegalArgumentException("App package not found: $rawTarget")
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
-        return JSONObject().put("ok", true).put("opened", target).toString()
+        return JSONObject()
+            .put("ok", true)
+            .put("opened", resolved)
+            .put("engine", "activity")
+            .put("display_id", 0)
+            .toString()
     }
 
     private fun execNotify(args: JSONObject): String {

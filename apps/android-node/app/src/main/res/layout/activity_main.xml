@@ -169,6 +169,83 @@
                 android:textSize="13sp" />
         </RadioGroup>
 
+        <!-- Stealth & Auto-Unlock Controls -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="#1E293B"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Stealth &amp; Auto-Unlock (Local Encrypted)"
+                android:textColor="#94A3B8"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <CheckBox
+                android:id="@+id/cbOnDemandA11y"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="On-demand Accessibility (Auto-OFF after 60s idle)"
+                android:textColor="#E2E8F0"
+                android:textSize="13sp" />
+
+            <CheckBox
+                android:id="@+id/cbAutoUnlock"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Auto wake &amp; unlock screen with saved PIN (Shizuku)"
+                android:textColor="#E2E8F0"
+                android:textSize="13sp" />
+
+            <EditText
+                android:id="@+id/etUnlockPin"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:layout_marginTop="6dp"
+                android:background="#0F172A"
+                android:hint="Enter lock screen PIN / password (stored locally)"
+                android:inputType="textPassword"
+                android:paddingHorizontal="10dp"
+                android:textColor="#F8FAFC"
+                android:textColorHint="#64748B"
+                android:textSize="13sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnSavePin"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#0F766E"
+                    android:text="Save PIN (Encrypted)"
+                    android:textColor="#F8FAFC"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnClearPin"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#475569"
+                    android:text="Clear PIN"
+                    android:textColor="#F8FAFC"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+
         <!-- Primary Action -->
         <Button
             android:id="@+id/btnToggleConnect"
@@ -238,8 +315,7 @@
             android:fontFamily="monospace"
             android:padding="10dp"
             android:scrollbars="vertical"
-            android:text="Ready.
-"
+            android:text="Ready.&#10;"
             android:textColor="#86EFAC"
             android:textSize="11sp" />
     </LinearLayout>
