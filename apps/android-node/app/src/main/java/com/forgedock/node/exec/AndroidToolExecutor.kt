@@ -683,7 +683,56 @@ class AndroidToolExecutor(private val context: Context) {
 
     private fun execBatch(args: JSONObject): String {
         val steps = args.optJSONArray("steps") ?: throw IllegalArgumentException("Missing 'steps'")
-        val count = steps.length().coerceAtMost(12)
+        if (steps.length() > 12) {
+            throw IllegalArgumentException("'steps' supports at most 12 actions per batch (got ${steps.length()})")
+        }
+        val dryRun = args.optBoolean("dry_run", false)
+        val count = steps.length()
+        val planPreview = JSONArray()
+        for (i in 0 until count) {
+            val step = steps.getJSONObject(i)
+            val action = step.optString("action", "")
+            when (action) {
+                "click" -> {
+                    if (step.optString("ref_id", "").isEmpty()) {
+                        throw IllegalArgumentException("step[$i] 'click' requires 'ref_id'")
+                    }
+                }
+                "click_at", "scroll_at" -> {
+                    if (!step.has("x") || !step.has("y")) {
+                        throw IllegalArgumentException("step[$i] '$action' requires numeric 'x' and 'y'")
+                    }
+                }
+                "drag", "swipe", "pinch", "wait" -> {}
+                "type", "input_paste" -> {
+                    if (!step.has("text")) {
+                        throw IllegalArgumentException("step[$i] '$action' requires 'text'")
+                    }
+                }
+                "press" -> {
+                    if (step.optString("combo", "").isEmpty()) {
+                        throw IllegalArgumentException("step[$i] 'press' requires 'combo'")
+                    }
+                }
+                else -> throw IllegalArgumentException("Unsupported batch action on Android: $action")
+            }
+            planPreview.put(JSONObject().apply {
+                put("index", i)
+                put("action", action)
+                put("valid", true)
+            })
+        }
+
+        if (dryRun) {
+            return JSONObject().apply {
+                put("ok", true)
+                put("status", "dry_run_ok")
+                put("dry_run", true)
+                put("validated_steps", planPreview.length())
+                put("plan", planPreview)
+            }.toString()
+        }
+
         val completed = JSONArray()
         val started = System.currentTimeMillis()
         for (i in 0 until count) {

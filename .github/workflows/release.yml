@@ -74,9 +74,43 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
+      - name: Decode Android Release Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/forgedock-release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/forgedock-release.jks" >> "$GITHUB_ENV"
+            echo "Decoded fixed Android release keystore."
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is missing for tagged release!" >&2
+            exit 1
+          else
+            echo "No release keystore secret configured; falling back to debug signing."
+          fi
       - name: Build Android Node APK
         working-directory: apps/android-node
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon
+      - name: Verify APK Signing Certificate
+        run: |
+          APK="apps/android-node/app/build/outputs/apk/release/app-release.apk"
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            CERT_INFO="$("$APKSIGNER" verify --print-certs "$APK")"
+          else
+            CERT_INFO="$(keytool -printcert -jarfile "$APK")"
+          fi
+          echo "$CERT_INFO"
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            if echo "$CERT_INFO" | grep -qi "Android Debug"; then
+              echo "ERROR: Tagged release APK was signed with Android Debug key!" >&2
+              exit 1
+            fi
+          fi
       - name: Prepare APK artifact
         run: cp apps/android-node/app/build/outputs/apk/release/app-release.apk forgedock-android.apk
       - name: Upload Android APK to GitHub Release

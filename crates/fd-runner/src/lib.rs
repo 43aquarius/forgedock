@@ -4,8 +4,11 @@ use fd_protocol::MeshFrame;
 use fd_tools_dev::job::JobManager;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
-use std::{path::PathBuf, time::Duration};
-use tokio::sync::mpsc;
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 pub struct RunnerConfig {
@@ -34,33 +37,92 @@ pub async fn run_node_loop(cfg: RunnerConfig) -> Result<()> {
                 tracing::info!("Connected to Hub as node '{}'", cfg.node_id);
                 backoff = Duration::from_secs(1);
                 let (mut ws_tx, mut ws_rx) = ws_stream.split();
-                let (out_tx, mut out_rx) = mpsc::unbounded_channel::<MeshFrame>();
+                let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
+                let (write_dead_tx, mut write_dead_rx) = oneshot::channel::<()>();
+                let node_id_hb = cfg.node_id.clone();
 
                 let writer = tokio::spawn(async move {
-                    while let Some(frame) = out_rx.recv().await {
-                        if let Ok(txt) = serde_json::to_string(&frame) {
-                            if ws_tx.send(Message::Text(txt.into())).await.is_err() {
-                                break;
+                    let mut hb_interval = tokio::time::interval(Duration::from_secs(20));
+                    hb_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    loop {
+                        tokio::select! {
+                            maybe_msg = out_rx.recv() => {
+                                match maybe_msg {
+                                    Some(msg) => {
+                                        if ws_tx.send(msg).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    None => break,
+                                }
+                            }
+                            _ = hb_interval.tick() => {
+                                let ts = SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .map(|d| d.as_secs() as i64)
+                                    .unwrap_or(0);
+                                let hb = MeshFrame::Heartbeat {
+                                    node_id: node_id_hb.clone(),
+                                    ts,
+                                };
+                                if let Ok(txt) = serde_json::to_string(&hb) {
+                                    if ws_tx.send(Message::Text(txt.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }
+                    let _ = write_dead_tx.send(());
                 });
 
-                while let Some(Ok(Message::Text(text))) = ws_rx.next().await {
-                    if let Ok(MeshFrame::ToolInvoke { req_id, tool, args, .. }) =
-                        serde_json::from_str::<MeshFrame>(&text)
-                    {
-                        let root = cfg.workspace_root.clone();
-                        let jobs_cl = jobs.clone();
-                        let tx_cl = out_tx.clone();
-                        tokio::spawn(async move {
-                            let res = execute_local_tool(&root, &jobs_cl, &tool, &args).await;
-                            let frame = match res {
-                                Ok(v) => MeshFrame::ToolResult { req_id, ok: true, content: Value::String(v) },
-                                Err(e) => MeshFrame::ToolResult { req_id, ok: false, content: Value::String(e.to_string()) },
-                            };
-                            let _ = tx_cl.send(frame);
-                        });
+                let mut saw_hub_keepalive = false;
+                loop {
+                    let next_item = tokio::select! {
+                        _ = &mut write_dead_rx => break,
+                        item = tokio::time::timeout(Duration::from_secs(75), ws_rx.next()) => item,
+                    };
+                    match next_item {
+                        Ok(Some(Ok(Message::Text(text)))) => {
+                            if let Ok(frame) = serde_json::from_str::<MeshFrame>(&text) {
+                                match frame {
+                                    MeshFrame::ToolInvoke { req_id, tool, args, .. } => {
+                                        let root = cfg.workspace_root.clone();
+                                        let jobs_cl = jobs.clone();
+                                        let tx_cl = out_tx.clone();
+                                        tokio::spawn(async move {
+                                            let res = execute_local_tool(&root, &jobs_cl, &tool, &args).await;
+                                            let frame = match res {
+                                                Ok(v) => MeshFrame::ToolResult { req_id, ok: true, content: Value::String(v) },
+                                                Err(e) => MeshFrame::ToolResult { req_id, ok: false, content: Value::String(e.to_string()) },
+                                            };
+                                            if let Ok(txt) = serde_json::to_string(&frame) {
+                                                let _ = tx_cl.send(Message::Text(txt.into()));
+                                            }
+                                        });
+                                    }
+                                    MeshFrame::Heartbeat { .. } => {
+                                        saw_hub_keepalive = true;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Ok(Some(Ok(Message::Ping(payload)))) => {
+                            saw_hub_keepalive = true;
+                            let _ = out_tx.send(Message::Pong(payload));
+                        }
+                        Ok(Some(Ok(Message::Pong(_)))) => {
+                            saw_hub_keepalive = true;
+                        }
+                        Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => break,
+                        Err(_) => {
+                            if saw_hub_keepalive {
+                                tracing::warn!("Hub heartbeat read timeout (75s), reconnecting...");
+                                break;
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 writer.abort();
