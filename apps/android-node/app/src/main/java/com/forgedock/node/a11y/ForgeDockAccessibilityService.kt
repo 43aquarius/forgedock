@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 class ForgeDockAccessibilityService : AccessibilityService() {
 
@@ -48,36 +49,128 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    fun captureSnapshot(screenW: Int, screenH: Int, maxDepth: Int, interactiveOnly: Boolean): JSONObject {
-        val root = rootInActiveWindow
+    private fun isOutOfViewport(rect: Rect, screenW: Int, screenH: Int): Boolean {
+        if (rect.width() <= 1 || rect.height() <= 1) return true
+        if (rect.right <= 0 || rect.bottom <= 0) return true
+        if (rect.left >= screenW || rect.top >= screenH) return true
+        return false
+    }
+
+    private fun shouldJoinWithoutSpace(prev: String, cur: String): Boolean {
+        if (prev.isEmpty() || cur.isEmpty()) return true
+        val last = prev.last()
+        val first = cur.first()
+        if (last in "+-/(（¥￥" || first in "/)）%:,.") return true
+        if (prev.length <= 2 && cur.length <= 4 && cur.all { it.isDigit() || it in "./%" }) return true
+        return false
+    }
+
+    private fun isMergeableTextLeaf(obj: JSONObject): Boolean {
+        if (obj.has("children")) return false
+        if (obj.optBoolean("clickable", false) || obj.optBoolean("editable", false)) return false
+        if (obj.optString("description", "").isNotEmpty() || obj.optString("native_id", "").isNotEmpty()) return false
+        return obj.optString("name", "").isNotEmpty()
+    }
+
+    private fun compactChildren(children: MutableList<JSONObject>): JSONArray {
+        val merged = mutableListOf<JSONObject>()
+        for (child in children) {
+            if (merged.isNotEmpty() && isMergeableTextLeaf(merged.last()) && isMergeableTextLeaf(child)) {
+                val prev = merged.last()
+                val prevCenter = prev.optJSONArray("center_1000")
+                val curCenter = child.optJSONArray("center_1000")
+                val sameLine = prevCenter != null && curCenter != null &&
+                    abs(prevCenter.optInt(1, -999) - curCenter.optInt(1, 999)) <= 15
+                if (sameLine) {
+                    val prevName = prev.optString("name", "")
+                    val curName = child.optString("name", "")
+                    val sep = if (shouldJoinWithoutSpace(prevName, curName)) "" else " "
+                    prev.put("name", prevName + sep + curName)
+                    continue
+                }
+            }
+            merged.add(child)
+        }
+        val arr = JSONArray()
+        for (item in merged) arr.put(item)
+        return arr
+    }
+
+    fun captureSnapshot(
+        screenW: Int,
+        screenH: Int,
+        maxDepth: Int,
+        interactiveOnly: Boolean,
+        compact: Boolean = true,
+        rootRef: String? = null,
+        previousFrame: String? = null,
+        visibleOnly: Boolean = true
+    ): JSONObject {
+        val activeRoot = rootInActiveWindow
+        val targetBounds = if (!rootRef.isNullOrBlank()) {
+            refCache[rootRef]?.bounds
+                ?: throw IllegalArgumentException("Unknown or stale root_ref: $rootRef")
+        } else {
+            null
+        }
+        val startNode = if (targetBounds != null) {
+            findNodeByBounds(activeRoot, targetBounds)
+                ?: throw IllegalArgumentException("Could not locate root_ref in active window: $rootRef")
+        } else {
+            activeRoot
+        }
+
         val snapId = "s" + UUID.randomUUID().toString().replace("-", "").take(6)
-        refCache.clear()
+        if (refCache.size > 1500) {
+            refCache.clear()
+        }
 
         val counter = AtomicInteger(0)
         val hashBuilder = StringBuilder()
+        val maxRawDepth = (maxDepth + 24).coerceAtMost(48)
 
-        fun walk(node: AccessibilityNodeInfo?, depth: Int): JSONObject? {
-            if (node == null || depth > maxDepth || counter.get() >= 250) return null
+        fun walk(node: AccessibilityNodeInfo?, rawDepth: Int, semDepth: Int): JSONObject? {
+            if (node == null || rawDepth > maxRawDepth || semDepth > maxDepth || counter.get() >= 250) return null
             val rect = Rect()
             node.getBoundsInScreen(rect)
+            val childCount = node.childCount
+
+            if (visibleOnly && rawDepth > 0) {
+                if (isOutOfViewport(rect, screenW, screenH)) return null
+                if (childCount == 0 && !node.isVisibleToUser) return null
+            }
+
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
             val viewId = node.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
             val cls = node.className?.toString()?.substringAfterLast(".")?.trim().orEmpty()
             val clickable = node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
 
-            val childrenArr = JSONArray()
-            for (i in 0 until node.childCount) {
+            val hasOwnInfo = text.isNotEmpty() || desc.isNotEmpty() || viewId.isNotEmpty() || clickable
+            val isPureSingleWrapper = compact && !hasOwnInfo && childCount == 1
+            val nextSemDepth = if (isPureSingleWrapper) semDepth else semDepth + 1
+
+            val childObjects = mutableListOf<JSONObject>()
+            for (i in 0 until childCount) {
                 val child = node.getChild(i) ?: continue
-                val childObj = walk(child, depth + 1)
-                if (childObj != null) childrenArr.put(childObj)
+                val childObj = walk(child, rawDepth + 1, nextSemDepth)
+                if (childObj != null) childObjects.add(childObj)
             }
 
-            val hasContent = text.isNotEmpty() || desc.isNotEmpty() || viewId.isNotEmpty() || clickable
-            if (interactiveOnly && !clickable && text.isEmpty() && desc.isEmpty() && childrenArr.length() == 0) {
+            if (compact && !hasOwnInfo && childObjects.size == 1) {
+                return childObjects[0]
+            }
+
+            if (interactiveOnly && !clickable && text.isEmpty() && desc.isEmpty() && childObjects.isEmpty()) {
                 return null
             }
-            if (!hasContent && childrenArr.length() == 0) return null
+            if (!hasOwnInfo && childObjects.isEmpty()) return null
+
+            val childrenArr = if (compact && childObjects.size > 1) {
+                compactChildren(childObjects)
+            } else {
+                JSONArray().apply { childObjects.forEach { put(it) } }
+            }
 
             val idx = counter.incrementAndGet()
             val refId = "@$snapId:e$idx"
@@ -100,7 +193,7 @@ class ForgeDockAccessibilityService : AccessibilityService() {
             }
         }
 
-        val tree = walk(root, 0)
+        val tree = walk(startNode, 0, 0)
         val count = counter.get()
         val status = when {
             count == 0 -> "empty"
@@ -109,14 +202,148 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         }
         val frameHash = sha256Short(hashBuilder.toString())
 
+        if (!previousFrame.isNullOrBlank() && previousFrame == frameHash) {
+            return JSONObject().apply {
+                put("snapshot_id", snapId)
+                put("package", activeRoot?.packageName?.toString() ?: "unknown")
+                put("tree_status", status)
+                put("element_count", count)
+                put("frame_hash", frameHash)
+                put("unchanged", true)
+            }
+        }
+
         return JSONObject().apply {
             put("snapshot_id", snapId)
-            put("package", root?.packageName?.toString() ?: "unknown")
+            put("package", activeRoot?.packageName?.toString() ?: "unknown")
             put("tree_status", status)
             put("element_count", count)
             put("frame_hash", frameHash)
             put("coord_space", "0..1000")
+            put("compact", compact)
             put("tree", tree ?: JSONObject.NULL)
+        }
+    }
+
+    fun findElements(
+        screenW: Int,
+        screenH: Int,
+        text: String? = null,
+        name: String? = null,
+        description: String? = null,
+        role: String? = null,
+        nativeId: String? = null,
+        exact: Boolean = false,
+        rootRef: String? = null,
+        limit: Int = 20,
+        first: Boolean = false,
+        countOnly: Boolean = false,
+        visibleOnly: Boolean = true
+    ): JSONObject {
+        val activeRoot = rootInActiveWindow
+        val targetBounds = if (!rootRef.isNullOrBlank()) {
+            refCache[rootRef]?.bounds
+                ?: throw IllegalArgumentException("Unknown or stale root_ref: $rootRef")
+        } else {
+            null
+        }
+        val startNode = if (targetBounds != null) {
+            findNodeByBounds(activeRoot, targetBounds)
+                ?: throw IllegalArgumentException("Could not locate root_ref in active window: $rootRef")
+        } else {
+            activeRoot
+        }
+
+        val snapId = "f" + UUID.randomUUID().toString().replace("-", "").take(6)
+        if (refCache.size > 1500) {
+            refCache.clear()
+        }
+
+        val effectiveLimit = if (first) 1 else limit.coerceIn(1, 100)
+        val matches = JSONArray()
+        var totalMatches = 0
+        val idxCounter = AtomicInteger(0)
+
+        fun fieldMatches(candidate: String, query: String?): Boolean {
+            if (query.isNullOrEmpty()) return true
+            if (candidate.isEmpty()) return false
+            return if (exact) {
+                candidate.equals(query, ignoreCase = true)
+            } else {
+                candidate.contains(query, ignoreCase = true)
+            }
+        }
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 48) return
+            if (first && totalMatches >= 1) return
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val childCount = node.childCount
+
+            if (visibleOnly && depth > 0) {
+                if (isOutOfViewport(rect, screenW, screenH)) return
+                if (childCount == 0 && !node.isVisibleToUser) return
+            }
+
+            val nodeText = node.text?.toString()?.trim().orEmpty()
+            val nodeDesc = node.contentDescription?.toString()?.trim().orEmpty()
+            val nodeViewId = node.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
+            val nodeCls = node.className?.toString()?.substringAfterLast(".")?.trim().orEmpty()
+            val clickable = node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
+
+            val hasQuery = !text.isNullOrEmpty() || !name.isNullOrEmpty() || !description.isNullOrEmpty() ||
+                !role.isNullOrEmpty() || !nativeId.isNullOrEmpty()
+
+            val textOk = if (text.isNullOrEmpty()) true else (fieldMatches(nodeText, text) || fieldMatches(nodeDesc, text))
+            val nameOk = fieldMatches(nodeText, name)
+            val descOk = fieldMatches(nodeDesc, description)
+            val roleOk = fieldMatches(nodeCls, role)
+            val idOk = fieldMatches(nodeViewId, nativeId)
+
+            if (hasQuery && textOk && nameOk && descOk && roleOk && idOk) {
+                totalMatches++
+                if (!countOnly && matches.length() < effectiveLimit) {
+                    val idx = idxCounter.incrementAndGet()
+                    val refId = "@$snapId:e$idx"
+                    refCache[refId] = CachedRef(rect, nodeText.ifEmpty { nodeDesc }, nodeCls)
+                    val nx = ((rect.centerX().toFloat() / screenW.coerceAtLeast(1)) * 1000f).toInt().coerceIn(0, 1000)
+                    val ny = ((rect.centerY().toFloat() / screenH.coerceAtLeast(1)) * 1000f).toInt().coerceIn(0, 1000)
+                    val x1 = ((rect.left.toFloat() / screenW.coerceAtLeast(1)) * 1000f).toInt().coerceIn(0, 1000)
+                    val y1 = ((rect.top.toFloat() / screenH.coerceAtLeast(1)) * 1000f).toInt().coerceIn(0, 1000)
+                    val x2 = ((rect.right.toFloat() / screenW.coerceAtLeast(1)) * 1000f).toInt().coerceIn(0, 1000)
+                    val y2 = ((rect.bottom.toFloat() / screenH.coerceAtLeast(1)) * 1000f).toInt().coerceIn(0, 1000)
+                    matches.put(JSONObject().apply {
+                        put("ref_id", refId)
+                        put("role", nodeCls)
+                        if (nodeText.isNotEmpty()) put("name", nodeText)
+                        if (nodeDesc.isNotEmpty()) put("description", nodeDesc)
+                        if (nodeViewId.isNotEmpty()) put("native_id", nodeViewId)
+                        put("clickable", clickable)
+                        put("editable", node.isEditable)
+                        put("center_1000", JSONArray().put(nx).put(ny))
+                        put("bounds_1000", JSONArray().put(x1).put(y1).put(x2).put(y2))
+                    })
+                }
+            }
+
+            for (i in 0 until childCount) {
+                if (first && totalMatches >= 1) return
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+
+        walk(startNode, 0)
+
+        return JSONObject().apply {
+            put("snapshot_id", snapId)
+            put("package", activeRoot?.packageName?.toString() ?: "unknown")
+            put("coord_space", "0..1000")
+            put("total_matches", totalMatches)
+            put("count", if (countOnly) totalMatches else matches.length())
+            if (!countOnly) {
+                put("matches", matches)
+            }
         }
     }
 

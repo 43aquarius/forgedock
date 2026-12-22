@@ -322,7 +322,7 @@ class ShizukuUserService : IShizukuControl.Stub() {
         )
         val comp = resolved.trim()
         if (comp.contains("/") && !comp.contains(" ")) {
-            val res = runShell("am start ${dispFlag}-n $comp </dev/null >/dev/null 2>&1", 6)
+            val res = runShell("am start ${dispFlag}-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n $comp </dev/null >/dev/null 2>&1", 6)
             if (res.first == 0) return true
         }
         val monkeyCmd = "monkey -p $safePkg -c android.intent.category.LAUNCHER 1 </dev/null >/dev/null 2>&1"

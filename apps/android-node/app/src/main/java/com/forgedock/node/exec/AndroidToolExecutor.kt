@@ -204,6 +204,9 @@ class AndroidToolExecutor(private val context: Context) {
             "ops_sys_info" -> execSysInfo()
             "desktop_screenshot", "pc_screenshot" -> execScreenshot(args).toString()
             "desktop_snapshot" -> execSnapshot(args)
+            "desktop_find" -> execFind(args)
+            "desktop_wait_for" -> execWaitFor(args)
+            "desktop_focus_window" -> execFocusWindow(args)
             "desktop_click_at" -> execClickAt(args)
             "desktop_click" -> execClickRef(args)
             "desktop_scroll_at" -> execScrollAt(args)
@@ -363,11 +366,20 @@ class AndroidToolExecutor(private val context: Context) {
     }
 
     private fun maybeAttachPostScreenshot(result: JSONObject, args: JSONObject, defaultWaitMs: Int): String {
-        if (args.optBoolean("return_screenshot", false)) {
+        val wantShot = args.optBoolean("return_screenshot", false)
+        val wantSnap = args.optBoolean("return_snapshot", false)
+        if (wantShot || wantSnap) {
             val waitMs = args.optInt("post_action_wait_ms", defaultWaitMs).coerceIn(0, 5000)
             if (waitMs > 0) Thread.sleep(waitMs.toLong())
-            runCatching { execScreenshot(args) }.onSuccess { shot ->
-                result.put("post_action_screenshot", shot)
+            if (wantShot) {
+                runCatching { execScreenshot(args) }.onSuccess { shot ->
+                    result.put("post_action_screenshot", shot)
+                }
+            }
+            if (wantSnap) {
+                runCatching { JSONObject(execSnapshot(args)) }.onSuccess { snap ->
+                    result.put("post_action_snapshot", snap)
+                }
             }
         }
         return result.toString()
@@ -378,9 +390,15 @@ class AndroidToolExecutor(private val context: Context) {
         val (w, h) = screenSize()
         val maxDepth = args.optInt("max_depth", 10).coerceIn(1, 25)
         val interactiveOnly = args.optBoolean("interactive_only", true)
+        val compact = args.optBoolean("compact", true)
+        val rootRef = args.optString("root_ref", "").ifBlank { null }
+        val previousFrame = args.optString("previous_frame", "").ifBlank { null }
+        val visibleOnly = args.optBoolean("visible_only", true)
 
         a11y(enableOnDemand = true)?.let { svc ->
-            return svc.captureSnapshot(w, h, maxDepth, interactiveOnly).toString()
+            return svc.captureSnapshot(
+                w, h, maxDepth, interactiveOnly, compact, rootRef, previousFrame, visibleOnly
+            ).toString()
         }
 
         // Shizuku Stealth fallback: uiautomator dump XML
@@ -395,6 +413,121 @@ class AndroidToolExecutor(private val context: Context) {
         }
 
         throw IllegalStateException("Neither Accessibility Service nor Shizuku is active")
+    }
+
+    private fun execFind(args: JSONObject): String {
+        ensureScreenReady(0, allowUnlock = true)
+        val (w, h) = screenSize()
+        val svc = a11y(enableOnDemand = true)
+            ?: throw IllegalStateException("desktop_find requires Accessibility Service")
+        val text = args.optString("text", "").ifBlank { null }
+        val name = args.optString("name", "").ifBlank { null }
+        val description = args.optString("description", "").ifBlank { null }
+        val role = args.optString("role", "").ifBlank { null }
+        val nativeId = args.optString("native_id", "").ifBlank { null }
+        val exact = args.optBoolean("exact", false)
+        val rootRef = args.optString("root_ref", "").ifBlank { null }
+        val limit = args.optInt("limit", 20).coerceIn(1, 100)
+        val first = args.optBoolean("first", false)
+        val countOnly = args.optBoolean("count", false)
+        val visibleOnly = args.optBoolean("visible_only", true)
+        return svc.findElements(
+            screenW = w,
+            screenH = h,
+            text = text,
+            name = name,
+            description = description,
+            role = role,
+            nativeId = nativeId,
+            exact = exact,
+            rootRef = rootRef,
+            limit = limit,
+            first = first,
+            countOnly = countOnly,
+            visibleOnly = visibleOnly
+        ).toString()
+    }
+
+    private fun waitForCondition(
+        untilText: String?,
+        untilGone: String?,
+        untilFrameChanged: String?,
+        timeoutMs: Int,
+        maxDepth: Int,
+        returnSnapshot: Boolean
+    ): JSONObject {
+        ensureScreenReady(0, allowUnlock = true)
+        val (w, h) = screenSize()
+        val svc = a11y(enableOnDemand = true)
+            ?: throw IllegalStateException("desktop_wait_for requires Accessibility Service")
+        val started = SystemClock.uptimeMillis()
+        val deadline = started + timeoutMs.coerceIn(100, 15000).toLong()
+        var delayMs = 150L
+        var lastHash = ""
+
+        while (true) {
+            var matched = false
+            var matchedSnap: JSONObject? = null
+            if (!untilText.isNullOrBlank()) {
+                val res = svc.findElements(w, h, text = untilText, first = true, countOnly = true)
+                matched = res.optInt("total_matches", 0) > 0
+            } else if (!untilGone.isNullOrBlank()) {
+                val res = svc.findElements(w, h, text = untilGone, first = true, countOnly = true)
+                matched = res.optInt("total_matches", 0) == 0
+            } else if (!untilFrameChanged.isNullOrBlank()) {
+                val snap = svc.captureSnapshot(w, h, maxDepth, interactiveOnly = false, compact = true)
+                lastHash = snap.optString("frame_hash", "")
+                matched = lastHash.isNotEmpty() && lastHash != untilFrameChanged
+                if (matched && returnSnapshot) matchedSnap = snap
+            } else {
+                throw IllegalArgumentException("desktop_wait_for requires until_text, until_gone, or until_frame_changed")
+            }
+
+            if (matched) {
+                val out = JSONObject().apply {
+                    put("ok", true)
+                    put("matched", true)
+                    put("elapsed_ms", SystemClock.uptimeMillis() - started)
+                    if (lastHash.isNotEmpty()) put("frame_hash", lastHash)
+                }
+                if (returnSnapshot) {
+                    val snap = matchedSnap ?: svc.captureSnapshot(w, h, maxDepth, interactiveOnly = false, compact = true)
+                    out.put("snapshot", snap)
+                }
+                return out
+            }
+
+            val remaining = deadline - SystemClock.uptimeMillis()
+            if (remaining <= 0L) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("matched", false)
+                    put("timed_out", true)
+                    put("elapsed_ms", SystemClock.uptimeMillis() - started)
+                    if (lastHash.isNotEmpty()) put("frame_hash", lastHash)
+                }
+            }
+            Thread.sleep(minOf(delayMs, remaining))
+            delayMs = (delayMs * 2L).coerceAtMost(500L)
+        }
+    }
+
+    private fun execWaitFor(args: JSONObject): String {
+        val untilText = args.optString("until_text", "").ifBlank { null }
+        val untilGone = args.optString("until_gone", "").ifBlank { null }
+        val untilFrameChanged = args.optString("until_frame_changed", "").ifBlank { null }
+        val timeoutMs = args.optInt("timeout_ms", 3000)
+        val maxDepth = args.optInt("max_depth", 10).coerceIn(1, 25)
+        val returnSnapshot = args.optBoolean("return_snapshot", false)
+        return waitForCondition(untilText, untilGone, untilFrameChanged, timeoutMs, maxDepth, returnSnapshot).toString()
+    }
+
+    private fun execFocusWindow(args: JSONObject): String {
+        val target = args.optString("app", "").ifBlank {
+            args.optString("target", "").ifBlank { args.optString("window_id", "") }
+        }.trim()
+        if (target.isEmpty()) throw IllegalArgumentException("Missing 'app' or 'target' for desktop_focus_window")
+        return execOpen(JSONObject().put("target", target))
     }
 
     private fun execClickAt(args: JSONObject): String {
@@ -714,6 +847,19 @@ class AndroidToolExecutor(private val context: Context) {
                         throw IllegalArgumentException("step[$i] 'press' requires 'combo'")
                     }
                 }
+                "focus_window" -> {
+                    val target = step.optString("app", "").ifBlank {
+                        step.optString("target", "").ifBlank { args.optString("app", "") }
+                    }
+                    if (target.isBlank()) {
+                        throw IllegalArgumentException("step[$i] 'focus_window' requires 'app' or 'target'")
+                    }
+                }
+                "expect_text", "expect_gone" -> {
+                    if (step.optString("text", "").isBlank()) {
+                        throw IllegalArgumentException("step[$i] '$action' requires 'text'")
+                    }
+                }
                 else -> throw IllegalArgumentException("Unsupported batch action on Android: $action")
             }
             planPreview.put(JSONObject().apply {
@@ -747,6 +893,28 @@ class AndroidToolExecutor(private val context: Context) {
                 "type", "input_paste" -> execInputText(step)
                 "press" -> execPress(step)
                 "wait" -> Thread.sleep(step.optLong("ms", 300L).coerceIn(0L, 5000L))
+                "focus_window" -> {
+                    val target = step.optString("app", "").ifBlank {
+                        step.optString("target", "").ifBlank { args.optString("app", "") }
+                    }
+                    execOpen(JSONObject().put("target", target))
+                }
+                "expect_text" -> {
+                    val q = step.optString("text", "")
+                    val tmo = step.optInt("timeout_ms", 3000)
+                    val wRes = waitForCondition(untilText = q, untilGone = null, untilFrameChanged = null, timeoutMs = tmo, maxDepth = 10, returnSnapshot = false)
+                    if (!wRes.optBoolean("matched", false)) {
+                        throw IllegalStateException("step[$i] expect_text timed out: $q")
+                    }
+                }
+                "expect_gone" -> {
+                    val q = step.optString("text", "")
+                    val tmo = step.optInt("timeout_ms", 3000)
+                    val wRes = waitForCondition(untilText = null, untilGone = q, untilFrameChanged = null, timeoutMs = tmo, maxDepth = 10, returnSnapshot = false)
+                    if (!wRes.optBoolean("matched", false)) {
+                        throw IllegalStateException("step[$i] expect_gone timed out: $q")
+                    }
+                }
                 else -> throw IllegalArgumentException("Unsupported batch action on Android: $action")
             }
             completed.put(action)
@@ -831,7 +999,7 @@ class AndroidToolExecutor(private val context: Context) {
             context.packageManager.getLaunchIntentForPackage(resolved)
                 ?: throw IllegalArgumentException("App package not found: $rawTarget")
         }
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         context.startActivity(intent)
         return JSONObject()
             .put("ok", true)
