@@ -12,6 +12,7 @@ import android.widget.EditText
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
@@ -19,6 +20,10 @@ import com.forgedock.node.a11y.ForgeDockAccessibilityService
 import com.forgedock.node.exec.AndroidToolExecutor
 import com.forgedock.node.mesh.MeshClientService
 import com.forgedock.node.shizuku.ShizukuManager
+import com.forgedock.node.update.AppUpdater
+import com.forgedock.node.update.UpdateInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
@@ -37,6 +42,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cbAutoUnlock: CheckBox
     private lateinit var rgEngineMode: RadioGroup
     private lateinit var btnToggleConnect: Button
+    private lateinit var btnCheckUpdate: Button
+    private var updateInProgress = false
 
     private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
         refreshEngineStatus()
@@ -58,6 +65,9 @@ class MainActivity : AppCompatActivity() {
         cbAutoUnlock = findViewById(R.id.cbAutoUnlock)
         rgEngineMode = findViewById(R.id.rgEngineMode)
         btnToggleConnect = findViewById(R.id.btnToggleConnect)
+        btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
+        btnCheckUpdate.text = "Check Update (v${BuildConfig.VERSION_NAME})"
+        btnCheckUpdate.setOnClickListener { checkForAppUpdate() }
 
         val cfg = NodeConfig.load(this)
         etHubUrl.setText(cfg.hubUrl)
@@ -200,5 +210,98 @@ class MainActivity : AppCompatActivity() {
         tvShizukuStatus.text = "Shizuku (Stealth HW Input): ${ShizukuManager.statusSummary()}"
         val a11yOn = ForgeDockAccessibilityService.instance != null
         tvA11yStatus.text = "Accessibility Service: ${if (a11yOn) "ON (Tree + Gesture Ready)" else "OFF (Stealth-safe)"}"
+    }
+
+    private fun checkForAppUpdate() {
+        if (updateInProgress) return
+        updateInProgress = true
+        btnCheckUpdate.isEnabled = false
+        btnCheckUpdate.text = "Checking GitHub..."
+        lifecycleScope.launch {
+            try {
+                val info = withContext(Dispatchers.IO) { AppUpdater.checkLatestRelease() }
+                if (!info.hasUpdate) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Already up to date (v${info.currentVersion})",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    resetUpdateButton()
+                } else {
+                    resetUpdateButton()
+                    showUpdateDialog(info)
+                }
+            } catch (t: Throwable) {
+                MeshClientService.appendLog("Update check failed: ${t.message}")
+                Toast.makeText(
+                    this@MainActivity,
+                    "Update check failed: ${t.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+                resetUpdateButton()
+            }
+        }
+    }
+
+    private fun showUpdateDialog(info: UpdateInfo) {
+        val sizeStr = if (info.apkSizeBytes > 0) {
+            String.format("%.1f MB", info.apkSizeBytes / (1024.0 * 1024.0))
+        } else {
+            "unknown size"
+        }
+        val notes = info.releaseNotes.take(800)
+        AlertDialog.Builder(this)
+            .setTitle("Update Available: v${info.latestVersion}")
+            .setMessage("Current: v${info.currentVersion}\nLatest: v${info.latestVersion} ($sizeStr)\n\n$notes")
+            .setPositiveButton("Update (GitHub)") { _, _ ->
+                startDownloadAndInstall(info, preferMirror = false)
+            }
+            .setNeutralButton("Mirror (CN)") { _, _ ->
+                startDownloadAndInstall(info, preferMirror = true)
+            }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    private fun startDownloadAndInstall(info: UpdateInfo, preferMirror: Boolean) {
+        if (updateInProgress) return
+        updateInProgress = true
+        btnCheckUpdate.isEnabled = false
+        btnCheckUpdate.text = "Downloading v${info.latestVersion}... 0%"
+        lifecycleScope.launch {
+            try {
+                val apkFile = withContext(Dispatchers.IO) {
+                    AppUpdater.downloadApk(this@MainActivity, info, preferMirror) { pct ->
+                        runOnUiThread {
+                            btnCheckUpdate.text = "Downloading v${info.latestVersion}... $pct%"
+                        }
+                    }
+                }
+                btnCheckUpdate.text = "Installing v${info.latestVersion}..."
+                val silent = withContext(Dispatchers.IO) {
+                    AppUpdater.installApk(this@MainActivity, apkFile)
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    if (silent) "Installing v${info.latestVersion} via Shizuku..." else "Installer opened for v${info.latestVersion}",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (t: Throwable) {
+                MeshClientService.appendLog("Update failed: ${t.message}")
+                Toast.makeText(
+                    this@MainActivity,
+                    "Update failed: ${t.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            } finally {
+                resetUpdateButton()
+            }
+        }
+    }
+
+    private fun resetUpdateButton() {
+        updateInProgress = false
+        btnCheckUpdate.isEnabled = true
+        btnCheckUpdate.text = "Check Update (v${BuildConfig.VERSION_NAME})"
     }
 }

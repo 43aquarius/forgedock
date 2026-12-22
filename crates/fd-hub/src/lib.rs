@@ -1036,19 +1036,34 @@ async fn dispatch_tool(
                     .get("jpeg_quality")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(fd_core::vision::DEFAULT_JPEG_QUALITY as u64) as u8;
+                let crop = fd_core::vision::parse_crop_arg(args.get("crop"));
+                let grid = args.get("grid").and_then(|v| v.as_bool()).unwrap_or(false);
+                let env_inline = std::env::var("FORGEDOCK_INLINE_IMAGE_TEXT")
+                    .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                    .unwrap_or(false);
+                let include_base64 = args
+                    .get("include_base64")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(env_inline);
                 let target_scope = args
                     .get("window_id")
                     .or_else(|| args.get("app"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("screen");
                 let gate_key = format!("{}:{}:{}", target_node, tool_name, target_scope);
-                if let Some(vis) = fd_core::vision::extract_and_compress_mcp_image(
+                let vis_opts = fd_core::vision::VisionOptions {
+                    max_edge,
+                    quality: jpeg_quality,
+                    crop,
+                    grid,
+                    include_base64,
+                };
+                if let Some(vis) = fd_core::vision::extract_and_compress_mcp_image_with_options(
                     &raw,
                     &state.vision_gate,
                     &gate_key,
                     target_node,
-                    max_edge,
-                    jpeg_quality,
+                    vis_opts,
                 ) {
                     let _ = state.event_tx.send(ConsoleEvent::ToolFinished {
                         event_id,
@@ -1057,20 +1072,23 @@ async fn dispatch_tool(
                         ok: true,
                         duration_ms,
                         summary: format!(
-                            "image/jpeg ({} B b64) on {}",
+                            "image/jpeg ({} B b64{}) on {}",
                             vis.image_base64.len(),
+                            if vis.inline_in_text { ", inline" } else { "" },
                             target_node
                         ),
                     });
-                    return JsonRpcResponse::ok(
-                        id,
-                        json!({
-                            "content": [
-                                { "type": "text", "text": vis.metadata_json },
-                                { "type": "image", "data": vis.image_base64, "mimeType": vis.mime_type }
-                            ]
-                        }),
-                    );
+                    let content = if vis.inline_in_text {
+                        json!([
+                            { "type": "text", "text": vis.metadata_json }
+                        ])
+                    } else {
+                        json!([
+                            { "type": "text", "text": vis.metadata_json },
+                            { "type": "image", "data": vis.image_base64, "mimeType": vis.mime_type }
+                        ])
+                    };
+                    return JsonRpcResponse::ok(id, json!({ "content": content }));
                 }
             }
 

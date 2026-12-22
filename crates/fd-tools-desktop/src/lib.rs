@@ -81,6 +81,11 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "return_snapshot": { "type": "boolean", "default": false, "description": "Wait briefly and return a fresh accessibility snapshot in the same call" },
                         "return_screenshot": { "type": "boolean", "default": false, "description": "Wait briefly and return a fresh window screenshot in the same call" },
                         "post_action_wait_ms": { "type": "integer", "default": 350, "minimum": 0, "maximum": 5000 },
+                        "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096 },
+                        "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95 },
+                        "grid": { "type": "boolean", "default": false },
+                        "crop": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 1000 }, "minItems": 4, "maxItems": 4 },
+                        "include_base64": { "type": "boolean", "default": false },
                         "app": { "type": "string", "description": "Optional app name for post-action snapshot/screenshot" },
                         "window_id": { "type": "string", "description": "Optional window_id for post-action snapshot/screenshot" },
                         "timeout_ms": { "type": "integer" }
@@ -101,6 +106,11 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "return_snapshot": { "type": "boolean", "default": false },
                         "return_screenshot": { "type": "boolean", "default": false },
                         "post_action_wait_ms": { "type": "integer", "default": 350, "minimum": 0, "maximum": 5000 },
+                        "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096 },
+                        "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95 },
+                        "grid": { "type": "boolean", "default": false },
+                        "crop": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 1000 }, "minItems": 4, "maxItems": 4 },
+                        "include_base64": { "type": "boolean", "default": false },
                         "app": { "type": "string" },
                         "window_id": { "type": "string" },
                         "timeout_ms": { "type": "integer" }
@@ -122,7 +132,12 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "force": { "type": "boolean", "default": false },
                         "return_snapshot": { "type": "boolean", "default": false },
                         "return_screenshot": { "type": "boolean", "default": false },
-                        "post_action_wait_ms": { "type": "integer", "default": 350, "minimum": 0, "maximum": 5000 }
+                        "post_action_wait_ms": { "type": "integer", "default": 350, "minimum": 0, "maximum": 5000 },
+                        "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096 },
+                        "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95 },
+                        "grid": { "type": "boolean", "default": false },
+                        "crop": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 1000 }, "minItems": 4, "maxItems": 4 },
+                        "include_base64": { "type": "boolean", "default": false }
                     },
                     "required": ["combo"]
                 }
@@ -138,8 +153,11 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "window_id": { "type": "string", "description": "Target window ID" },
                         "screen": { "type": "integer", "minimum": 0, "description": "Optional display index (cannot combine with app/window_id)" },
                         "output_path": { "type": "string", "description": "Optional file path to save PNG instead of returning inline MCP ImageContent" },
-                        "max_edge": { "type": "integer", "default": 1280, "minimum": 320, "maximum": 4096, "description": "Max long-edge resolution in pixels" },
-                        "jpeg_quality": { "type": "integer", "default": 72, "minimum": 30, "maximum": 95, "description": "JPEG quality (30..95)" }
+                        "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096, "description": "Max long-edge resolution in pixels (use 480 for fast low-res preview)" },
+                        "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95, "description": "JPEG quality (20..95; use 35..45 for fast low-res preview)" },
+                        "grid": { "type": "boolean", "default": false, "description": "Overlay a 0..1000 normalized coordinate grid with numeric labels onto the screenshot" },
+                        "crop": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 1000 }, "minItems": 4, "maxItems": 4, "description": "Optional [x1, y1, x2, y2] normalized 0..1000 region to crop before resizing (ideal for CAPTCHA close-ups)" },
+                        "include_base64": { "type": "boolean", "default": false, "description": "Embed compact JPEG image_base64 directly in JSON text output (for text-only MCP hosts that strip ImageContent)" }
                     }
                 }
             }),
@@ -161,7 +179,12 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "headed": { "type": "boolean", "default": true, "description": "Focus/raise target window before clicking (default true)" },
                         "return_screenshot": { "type": "boolean", "default": false, "description": "Return updated window screenshot after clicking" },
                         "return_snapshot": { "type": "boolean", "default": false },
-                        "post_action_wait_ms": { "type": "integer", "default": 500, "minimum": 0, "maximum": 5000 }
+                        "post_action_wait_ms": { "type": "integer", "default": 500, "minimum": 0, "maximum": 5000 },
+                        "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096 },
+                        "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95 },
+                        "grid": { "type": "boolean", "default": false },
+                        "crop": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 1000 }, "minItems": 4, "maxItems": 4 },
+                        "include_base64": { "type": "boolean", "default": false }
                     },
                     "required": ["x", "y"]
                 }
@@ -183,7 +206,12 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "headed": { "type": "boolean", "default": true },
                         "return_screenshot": { "type": "boolean", "default": false },
                         "return_snapshot": { "type": "boolean", "default": false },
-                        "post_action_wait_ms": { "type": "integer", "default": 400, "minimum": 0, "maximum": 5000 }
+                        "post_action_wait_ms": { "type": "integer", "default": 400, "minimum": 0, "maximum": 5000 },
+                        "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096 },
+                        "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95 },
+                        "grid": { "type": "boolean", "default": false },
+                        "crop": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 1000 }, "minItems": 4, "maxItems": 4 },
+                        "include_base64": { "type": "boolean", "default": false }
                     },
                     "required": ["x", "y"]
                 }
@@ -208,7 +236,12 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "headed": { "type": "boolean", "default": true },
                         "return_screenshot": { "type": "boolean", "default": false },
                         "return_snapshot": { "type": "boolean", "default": false },
-                        "post_action_wait_ms": { "type": "integer", "default": 500, "minimum": 0, "maximum": 5000 }
+                        "post_action_wait_ms": { "type": "integer", "default": 500, "minimum": 0, "maximum": 5000 },
+                        "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096 },
+                        "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95 },
+                        "grid": { "type": "boolean", "default": false },
+                        "crop": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 1000 }, "minItems": 4, "maxItems": 4 },
+                        "include_base64": { "type": "boolean", "default": false }
                     }
                 }
             }),
@@ -229,7 +262,12 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "submit": { "type": "boolean", "default": false, "description": "Press Enter after pasting" },
                         "return_screenshot": { "type": "boolean", "default": false },
                         "return_snapshot": { "type": "boolean", "default": false },
-                        "post_action_wait_ms": { "type": "integer", "default": 450, "minimum": 0, "maximum": 5000 }
+                        "post_action_wait_ms": { "type": "integer", "default": 450, "minimum": 0, "maximum": 5000 },
+                        "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096 },
+                        "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95 },
+                        "grid": { "type": "boolean", "default": false },
+                        "crop": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 1000 }, "minItems": 4, "maxItems": 4 },
+                        "include_base64": { "type": "boolean", "default": false }
                     },
                     "required": ["text"]
                 }
@@ -269,7 +307,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "action": { "type": "string", "enum": ["focus_window", "click", "click_at", "type", "input_paste", "press", "scroll_at", "wait", "expect_text", "expect_gone"] },
+                                    "action": { "type": "string", "enum": ["focus_window", "click", "click_at", "drag", "swipe", "type", "input_paste", "press", "scroll_at", "wait", "expect_text", "expect_gone"] },
                                     "ref_id": { "type": "string" },
                                     "text": { "type": "string" },
                                     "combo": { "type": "string" },
@@ -283,6 +321,11 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                                     "submit": { "type": "boolean" },
                                     "headed": { "type": "boolean" },
                                     "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 10000 },
+                                    "from_x": { "type": "number" },
+                                    "from_y": { "type": "number" },
+                                    "to_x": { "type": "number" },
+                                    "to_y": { "type": "number" },
+                                    "duration_ms": { "type": "integer", "minimum": 50, "maximum": 5000 },
                                     "ms": { "type": "integer", "minimum": 0, "maximum": 5000 }
                                 },
                                 "required": ["action"]
@@ -290,7 +333,12 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         },
                         "return_snapshot": { "type": "boolean", "default": false },
                         "return_screenshot": { "type": "boolean", "default": false },
-                        "post_action_wait_ms": { "type": "integer", "default": 350, "minimum": 0, "maximum": 5000 }
+                        "post_action_wait_ms": { "type": "integer", "default": 350, "minimum": 0, "maximum": 5000 },
+                        "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096 },
+                        "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95 },
+                        "grid": { "type": "boolean", "default": false },
+                        "crop": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 1000 }, "minItems": 4, "maxItems": 4 },
+                        "include_base64": { "type": "boolean", "default": false }
                     },
                     "required": ["steps"]
                 }

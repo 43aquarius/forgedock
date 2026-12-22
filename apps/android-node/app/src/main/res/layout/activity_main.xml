@@ -297,6 +297,16 @@
             android:textColor="#CBD5E1"
             android:textSize="12sp" />
 
+        <Button
+            android:id="@+id/btnCheckUpdate"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:layout_marginTop="8dp"
+            android:backgroundTint="#1E3A5F"
+            android:text="Check Update"
+            android:textColor="#E2E8F0"
+            android:textSize="12sp" />
+
         <!-- Live Logs -->
         <TextView
             android:layout_width="match_parent"

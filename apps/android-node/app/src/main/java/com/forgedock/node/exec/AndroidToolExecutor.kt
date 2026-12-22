@@ -314,8 +314,12 @@ class AndroidToolExecutor(private val context: Context) {
     }
 
     private fun execScreenshot(args: JSONObject): JSONObject {
-        val maxEdge = args.optInt("max_edge", 1280).coerceIn(320, 4096)
-        val quality = args.optInt("jpeg_quality", 72).coerceIn(30, 95)
+        val reqMaxEdge = args.optInt("max_edge", 1280).coerceIn(240, 4096)
+        val reqQuality = args.optInt("jpeg_quality", 72).coerceIn(20, 95)
+        val hasCrop = args.optJSONArray("crop")?.length() == 4
+        // Keep sharper source pixels when the Hub will crop a sub-region (e.g. CAPTCHA close-up).
+        val maxEdge = if (hasCrop) maxOf(reqMaxEdge, 1280) else reqMaxEdge
+        val quality = if (hasCrop) maxOf(reqQuality, 80) else reqQuality
         val outputPath = args.optString("output_path", "").trim()
         val displayId = resolveDisplayId(args)
         ensureScreenReady(displayId, allowUnlock = true)
@@ -689,7 +693,7 @@ class AndroidToolExecutor(private val context: Context) {
                 "click" -> execClickRef(step)
                 "click_at" -> execClickAt(step)
                 "scroll_at" -> execScrollAt(step)
-                "drag" -> execDrag(step)
+                "drag", "swipe" -> execDrag(step)
                 "pinch" -> execPinch(step)
                 "type", "input_paste" -> execInputText(step)
                 "press" -> execPress(step)
