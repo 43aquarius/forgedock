@@ -83,6 +83,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "return_snapshot": { "type": "boolean", "default": false, "description": "Wait briefly and return a fresh accessibility snapshot in the same call" },
                         "return_screenshot": { "type": "boolean", "default": false, "description": "Wait briefly and return a fresh window screenshot in the same call" },
                         "post_action_wait_ms": { "type": "integer", "default": 350, "minimum": 0, "maximum": 5000 },
+                        "settle_ms": { "type": "integer", "default": 450, "minimum": 0, "maximum": 1500, "description": "Max settle window to verify UI effect after clicking (Android)" },
+                        "skip_settle": { "type": "boolean", "default": false, "description": "Skip post-click UI settle verification for fastest dispatch" },
                         "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096 },
                         "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95 },
                         "grid": { "type": "boolean", "default": false },
@@ -182,6 +184,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "return_screenshot": { "type": "boolean", "default": false, "description": "Return updated window screenshot after clicking" },
                         "return_snapshot": { "type": "boolean", "default": false },
                         "post_action_wait_ms": { "type": "integer", "default": 500, "minimum": 0, "maximum": 5000 },
+                        "settle_ms": { "type": "integer", "default": 450, "minimum": 0, "maximum": 1500, "description": "Max settle window to verify UI effect after clicking (Android)" },
+                        "skip_settle": { "type": "boolean", "default": false, "description": "Skip post-click UI settle verification for fastest dispatch" },
                         "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096 },
                         "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95 },
                         "grid": { "type": "boolean", "default": false },
@@ -337,7 +341,9 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                                     "to_x": { "type": "number" },
                                     "to_y": { "type": "number" },
                                     "duration_ms": { "type": "integer", "minimum": 50, "maximum": 5000 },
-                                    "ms": { "type": "integer", "minimum": 0, "maximum": 15000 }
+                                    "ms": { "type": "integer", "minimum": 0, "maximum": 15000 },
+                                    "settle_ms": { "type": "integer", "minimum": 0, "maximum": 1500 },
+                                    "skip_settle": { "type": "boolean" }
                                 },
                                 "required": ["action"]
                             }
@@ -345,6 +351,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "return_snapshot": { "type": "boolean", "default": false },
                         "return_screenshot": { "type": "boolean", "default": false },
                         "post_action_wait_ms": { "type": "integer", "default": 350, "minimum": 0, "maximum": 5000 },
+                        "settle_ms": { "type": "integer", "default": 450, "minimum": 0, "maximum": 1500, "description": "Default settle window inherited by click steps (Android)" },
+                        "skip_settle": { "type": "boolean", "default": false, "description": "Default skip_settle inherited by click steps" },
                         "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096 },
                         "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95 },
                         "grid": { "type": "boolean", "default": false },

@@ -116,6 +116,53 @@ impl ApprovalManager {
         }
     }
 
+    /// Force a single-use human approval (never consults or populates session_allowlist).
+    /// Used by the on-device SensitiveScreenGuard so payment/auth confirmations cannot be session-cached.
+    pub async fn request_once(
+        &self,
+        state: &HubState,
+        session_id: &str,
+        node_id: &str,
+        tool: &str,
+        args_summary: &str,
+    ) -> Result<()> {
+        let approval_id = format!("apr_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let (tx, rx) = oneshot::channel();
+        let info = PendingApprovalInfo {
+            approval_id: approval_id.clone(),
+            session_id: session_id.to_string(),
+            node_id: node_id.to_string(),
+            tool: tool.to_string(),
+            args_summary: args_summary.to_string(),
+        };
+        self.pending
+            .write()
+            .await
+            .insert(approval_id.clone(), PendingEntry { info, tx });
+
+        let _ = state.event_tx.send(ConsoleEvent::ApprovalRequested {
+            approval_id: approval_id.clone(),
+            session_id: session_id.to_string(),
+            node_id: node_id.to_string(),
+            tool: tool.to_string(),
+            args_summary: args_summary.to_string(),
+        });
+
+        let outcome = tokio::time::timeout(Duration::from_secs(120), rx).await;
+        self.pending.write().await.remove(&approval_id);
+
+        match outcome {
+            Ok(Ok((ApprovalDecision::ApprovedOnce, _)))
+            | Ok(Ok((ApprovalDecision::ApprovedSession, _))) => Ok(()),
+            Ok(Ok((ApprovalDecision::Rejected, note))) => Err(anyhow!(
+                "[REJECTED BY HUMAN] {}",
+                note.unwrap_or_else(|| "User denied this sensitive-screen operation.".into())
+            )),
+            Ok(Err(_)) => Err(anyhow!("[APPROVAL CANCELLED] Channel closed.")),
+            Err(_) => Err(anyhow!("[APPROVAL TIMEOUT] No human response within 120s.")),
+        }
+    }
+
     pub async fn decide(
         &self,
         approval_id: &str,

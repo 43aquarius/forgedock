@@ -7,6 +7,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -18,7 +19,9 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import com.forgedock.node.mesh.MeshClientService
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 class ForgeDockAccessibilityService : AccessibilityService() {
@@ -39,6 +42,26 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         val centerNormY: Int,
         val label: String,
         val rowText: String
+    )
+
+    data class HitTestInfo(
+        val bounds: Rect,
+        val selfText: String,
+        val selfDesc: String,
+        val rowText: String,
+        val className: String,
+        val nativeId: String,
+        val clickable: Boolean,
+        val editable: Boolean,
+        val isPassword: Boolean,
+        val inWebView: Boolean
+    )
+
+    data class PageSensitivity(
+        val frameHash: String,
+        val packageName: String,
+        val matchedPageRule: String?,
+        val hasFocusedPassword: Boolean
     )
 
     private data class FlatNode(
@@ -67,22 +90,55 @@ class ForgeDockAccessibilityService : AccessibilityService() {
             private set
 
         private val refCache = ConcurrentHashMap<String, CachedRef>()
+        private val lastEventUptimeMs = AtomicLong(0L)
+        private val COUNTDOWN_NOISE_REGEX = Regex("\\b\\d{1,3}\\s*(?:s|sec|秒)\\b", RegexOption.IGNORE_CASE)
+        private val CLOCK_NOISE_REGEX = Regex("\\b\\d{1,2}:\\d{2}(?::\\d{2})?\\b")
+
+        fun lastA11yEventUptimeMs(): Long = lastEventUptimeMs.get()
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        lastEventUptimeMs.set(SystemClock.uptimeMillis())
+        MeshClientService.onA11yConnected()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Pull-based snapshot model for minimal battery overhead.
+        // Zero-traversal atomic timestamp for settleAfterAction.
+        lastEventUptimeMs.set(SystemClock.uptimeMillis())
     }
 
     override fun onInterrupt() {}
 
     override fun onDestroy() {
-        if (instance === this) instance = null
+        if (instance === this) {
+            instance = null
+            MeshClientService.onA11yDisconnected()
+        }
         super.onDestroy()
+    }
+
+    private fun sanitizeTextForHash(raw: String, cls: String, isFocusedEditable: Boolean): String {
+        if (raw.isEmpty()) return ""
+        if (cls.contains("ProgressBar", ignoreCase = true) || cls.contains("SeekBar", ignoreCase = true)) {
+            return ""
+        }
+        if (isFocusedEditable) return ""
+        val noCountdown = COUNTDOWN_NOISE_REGEX.replace(raw, "")
+        return CLOCK_NOISE_REGEX.replace(noCountdown, "").trim()
+    }
+
+    private fun isWebViewNode(node: AccessibilityNodeInfo?): Boolean {
+        var cur = node
+        var hops = 0
+        while (cur != null && hops <= 10) {
+            val c = cur.className?.toString().orEmpty()
+            if (c.contains("WebView", ignoreCase = true)) return true
+            cur = cur.parent
+            hops++
+        }
+        return false
     }
 
     private fun isDegenerateBounds(rect: Rect): Boolean {
@@ -226,7 +282,12 @@ class ForgeDockAccessibilityService : AccessibilityService() {
 
             val nx = ((rect.centerX().toFloat() / screenW.coerceAtLeast(1)) * 1000f).toInt().coerceIn(0, 1000)
             val ny = ((rect.centerY().toFloat() / screenH.coerceAtLeast(1)) * 1000f).toInt().coerceIn(0, 1000)
-            hashBuilder.append(cls).append('|').append(text).append('|').append(desc).append('|').append(nx).append(',').append(ny).append(';')
+            val focusedEditable = node.isEditable && node.isFocused
+            val hText = sanitizeTextForHash(text, cls, focusedEditable)
+            val hDesc = sanitizeTextForHash(desc, cls, focusedEditable)
+            val stateBits = (if (node.isChecked) 1 else 0) or (if (node.isSelected) 2 else 0)
+            hashBuilder.append(cls).append('|').append(hText).append('|').append(hDesc)
+                .append('|').append(stateBits).append('|').append(nx).append(',').append(ny).append(';')
 
             return JSONObject().apply {
                 put("ref_id", refId)
@@ -689,6 +750,155 @@ class ForgeDockAccessibilityService : AccessibilityService() {
     }
 
     fun getCachedRef(refId: String): CachedRef? = refCache[refId]
+
+    fun computeStableFrameHash(screenW: Int, screenH: Int): String {
+        return inspectPageSensitivity(screenW, screenH, null).frameHash
+    }
+
+    fun inspectPageSensitivity(
+        screenW: Int,
+        screenH: Int,
+        pageRegex: Regex?
+    ): PageSensitivity {
+        val activeRoot = rootInActiveWindow
+        val pkg = activeRoot?.packageName?.toString() ?: "unknown"
+        if (activeRoot == null) {
+            return PageSensitivity("empty", pkg, null, false)
+        }
+        val hashBuilder = StringBuilder()
+        var matchedRule: String? = null
+        var hasFocusedPassword = false
+        var count = 0
+        val wF = screenW.coerceAtLeast(1).toFloat()
+        val hF = screenH.coerceAtLeast(1).toFloat()
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 48 || count >= 300) return
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val childCount = node.childCount
+            if (depth > 0) {
+                if (childCount == 0) {
+                    if (isOutOfViewport(rect, screenW, screenH) || !node.isVisibleToUser) return
+                } else {
+                    if (!isDegenerateBounds(rect) && isStrictlyOutsideViewport(rect, screenW, screenH)) return
+                }
+            }
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val cls = node.className?.toString()?.substringAfterLast(".")?.trim().orEmpty()
+
+            if (node.isPassword && (node.isFocused || node.isEditable)) {
+                hasFocusedPassword = true
+            }
+            if (pageRegex != null && matchedRule == null) {
+                if (text.isNotEmpty()) {
+                    pageRegex.find(text)?.let { matchedRule = it.value }
+                }
+                if (matchedRule == null && desc.isNotEmpty()) {
+                    pageRegex.find(desc)?.let { matchedRule = it.value }
+                }
+            }
+
+            if (!isDegenerateBounds(rect) && (text.isNotEmpty() || desc.isNotEmpty() || node.isClickable || node.isCheckable || node.isSelected)) {
+                count++
+                val nx = ((rect.centerX().toFloat() / wF) * 1000f).toInt().coerceIn(0, 1000)
+                val ny = ((rect.centerY().toFloat() / hF) * 1000f).toInt().coerceIn(0, 1000)
+                val focusedEditable = node.isEditable && node.isFocused
+                val hText = sanitizeTextForHash(text, cls, focusedEditable)
+                val hDesc = sanitizeTextForHash(desc, cls, focusedEditable)
+                val stateBits = (if (node.isChecked) 1 else 0) or (if (node.isSelected) 2 else 0)
+                hashBuilder.append(cls).append('|').append(hText).append('|').append(hDesc)
+                    .append('|').append(stateBits).append('|').append(nx).append(',').append(ny).append(';')
+            }
+
+            for (i in 0 until childCount) {
+                if (count >= 300) return
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+
+        walk(activeRoot, 0)
+        val hash = if (hashBuilder.isEmpty()) "empty" else sha256Short(hashBuilder.toString())
+        return PageSensitivity(hash, pkg, matchedRule, hasFocusedPassword)
+    }
+
+    fun hitTestNode(px: Float, py: Float, screenW: Int, screenH: Int): HitTestInfo? {
+        val activeRoot = rootInActiveWindow ?: return null
+        val allNodes = collectVisibleFlatNodes(activeRoot, emptyList(), screenW, screenH, visibleOnly = true)
+        if (allNodes.isEmpty()) return null
+        val ix = px.toInt()
+        val iy = py.toInt()
+        val hits = allNodes.filter { it.rect.contains(ix, iy) }
+        if (hits.isEmpty()) return null
+        val best = hits.minWithOrNull(
+            compareBy<FlatNode> { it.rect.width().toLong() * it.rect.height().toLong() }
+                .thenByDescending { it.path.size }
+        ) ?: return null
+        val (_, _, rowNodes) = findRowNodesFor(best, allNodes, screenW, screenH)
+        val rowText = buildRowText(rowNodes)
+        return HitTestInfo(
+            bounds = Rect(best.rect),
+            selfText = best.text,
+            selfDesc = best.desc,
+            rowText = rowText,
+            className = best.cls,
+            nativeId = best.viewId,
+            clickable = best.clickable,
+            editable = best.editable,
+            isPassword = best.node.isPassword,
+            inWebView = isWebViewNode(best.node)
+        )
+    }
+
+    fun inspectRef(refId: String, screenW: Int, screenH: Int): HitTestInfo? {
+        val cached = refCache[refId] ?: return null
+        val activeRoot = rootInActiveWindow ?: return null
+        val resolved = resolveCachedNodeWithPath(activeRoot, cached, requireEditable = false)
+        val node = resolved?.first
+        val rect = Rect()
+        if (node != null) {
+            node.getBoundsInScreen(rect)
+        } else {
+            rect.set(cached.bounds)
+        }
+        val selfText = node?.text?.toString()?.trim().orEmpty().ifEmpty { cached.text }
+        val selfDesc = node?.contentDescription?.toString()?.trim().orEmpty()
+        val cls = node?.className?.toString()?.substringAfterLast(".")?.trim().orEmpty().ifEmpty { cached.className }
+        val vid = node?.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty().ifEmpty { cached.nativeId }
+        val clickable = node?.let { it.isClickable || it.isLongClickable || it.isEditable || it.isCheckable } ?: true
+        val editable = node?.isEditable ?: false
+        val isPassword = node?.isPassword ?: false
+        val inWebView = isWebViewNode(node)
+        val hit = hitTestNode(rect.centerX().toFloat(), rect.centerY().toFloat(), screenW, screenH)
+        val rowText = hit?.rowText.orEmpty()
+        return HitTestInfo(
+            bounds = rect,
+            selfText = selfText,
+            selfDesc = selfDesc,
+            rowText = rowText,
+            className = cls,
+            nativeId = vid,
+            clickable = clickable,
+            editable = editable,
+            isPassword = isPassword,
+            inWebView = inWebView
+        )
+    }
+
+    fun performActionClickRef(refId: String): Boolean {
+        val cached = refCache[refId] ?: return false
+        val activeRoot = rootInActiveWindow ?: return false
+        val node = resolveCachedNodeWithPath(activeRoot, cached, requireEditable = false)?.first ?: return false
+        if (isWebViewNode(node)) return false
+        if (!node.isClickable) return false
+        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
+    fun isFocusedNodePassword(): Boolean {
+        val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        return focused.isPassword
+    }
 
     fun clickAtPixel(x: Float, y: Float, count: Int = 1): Boolean {
         val taps = count.coerceIn(1, 3)

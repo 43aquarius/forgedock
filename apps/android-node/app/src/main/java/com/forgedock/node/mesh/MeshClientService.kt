@@ -51,6 +51,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 
@@ -79,11 +80,34 @@ class MeshClientService : Service() {
         private val _logs = MutableStateFlow("Ready.\n")
         val logs: StateFlow<String> = _logs
 
+        private const val MANUAL_DISABLE_WINDOW_MS = 15_000L
+
         private val lastA11yUseMs = AtomicLong(0L)
         private val lastInboundElapsedMs = AtomicLong(0L)
+        private val manualA11yDisabled = AtomicBoolean(false)
+        private val lastAutoHealElapsedMs = AtomicLong(0L)
 
         fun markA11yUsed() {
             lastA11yUseMs.set(System.currentTimeMillis())
+        }
+
+        fun isA11yManualDisabled(): Boolean = manualA11yDisabled.get()
+
+        fun resetA11yManualDisabled() {
+            manualA11yDisabled.set(false)
+        }
+
+        fun onA11yConnected() {
+            manualA11yDisabled.set(false)
+        }
+
+        fun onA11yDisconnected() {
+            val healTs = lastAutoHealElapsedMs.get()
+            if (healTs > 0L && (SystemClock.elapsedRealtime() - healTs) <= MANUAL_DISABLE_WINDOW_MS) {
+                if (manualA11yDisabled.compareAndSet(false, true)) {
+                    appendLog("Accessibility disabled within 15s of self-heal -> paused auto-heal (manual override)")
+                }
+            }
         }
 
         fun lastInboundAgeMs(): Long {
@@ -234,6 +258,7 @@ class MeshClientService : Service() {
 
         if (action == ACTION_START) {
             NodeConfig.setKeepConnected(applicationContext, true)
+            resetA11yManualDisabled()
         }
 
         startForeground(NOTIF_ID, buildNotification(_status.value.ifBlank { "Connecting to Hub..." }))
@@ -368,6 +393,8 @@ class MeshClientService : Service() {
         }
 
         if (ForgeDockAccessibilityService.instance == null) {
+            if (manualA11yDisabled.get()) return
+            lastAutoHealElapsedMs.set(SystemClock.elapsedRealtime())
             if (setAccessibilityEnabled(applicationContext, true)) {
                 appendLog("Self-healed Accessibility Service")
             }

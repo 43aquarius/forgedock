@@ -917,11 +917,93 @@ async fn dispatch_tool(
     ) || fd_tools_desktop::is_desktop_tool(tool_name);
 
     let exec_res: anyhow::Result<String> = if target_node != "local" && is_remote_capable {
-        state
+        // Never trust caller-supplied guard approval tokens; strip before remote dispatch.
+        let mut sanitized_args = args.clone();
+        if let Some(obj) = sanitized_args.as_object_mut() {
+            obj.remove("__fd_guard_approved_hash");
+        }
+        let first_attempt = state
             .nodes
-            .invoke_remote(target_node, session_id, tool_name, args.clone())
+            .invoke_remote(target_node, session_id, tool_name, sanitized_args.clone())
             .await
-            .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()))
+            .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()));
+
+        match first_attempt {
+            Err(err) => {
+                let err_msg = err.to_string();
+                if let Some(pos) = err_msg.find("SENSITIVE_GUARD_BLOCKED:") {
+                    let json_part = err_msg[pos + "SENSITIVE_GUARD_BLOCKED:".len()..].trim();
+                    let parsed = serde_json::from_str::<Value>(json_part).ok();
+                    let frame_hash = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("frame_hash"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if frame_hash.is_empty() {
+                        Err(err)
+                    } else {
+                        let tier = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("guard_tier"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("page");
+                        let matched_rule = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("matched_rule"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("sensitive");
+                        let pkg = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("package"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("unknown");
+                        let target_summary = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("target_summary"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let approval_summary = format!(
+                            "[SENSITIVE GUARD:{tier}] rule={matched_rule} pkg={pkg} frame={frame_hash} target=\"{target_summary}\""
+                        );
+                        match state
+                            .approvals
+                            .request_once(
+                                state,
+                                session_id,
+                                target_node,
+                                tool_name,
+                                &approval_summary,
+                            )
+                            .await
+                        {
+                            Ok(()) => {
+                                let mut retry_args = sanitized_args;
+                                if let Some(obj) = retry_args.as_object_mut() {
+                                    obj.insert(
+                                        "__fd_guard_approved_hash".to_string(),
+                                        Value::String(frame_hash),
+                                    );
+                                }
+                                state
+                                    .nodes
+                                    .invoke_remote(target_node, session_id, tool_name, retry_args)
+                                    .await
+                                    .map(|v| {
+                                        v.as_str()
+                                            .map(|s| s.to_string())
+                                            .unwrap_or_else(|| v.to_string())
+                                    })
+                            }
+                            Err(reject_err) => Err(reject_err),
+                        }
+                    }
+                } else {
+                    Err(err)
+                }
+            }
+            Ok(ok) => Ok(ok),
+        }
     } else if tool_name.starts_with("mcp__") {
         state
             .mcp_proxy

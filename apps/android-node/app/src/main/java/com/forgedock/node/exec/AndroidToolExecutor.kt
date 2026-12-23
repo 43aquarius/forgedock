@@ -89,7 +89,7 @@ class AndroidToolExecutor(private val context: Context) {
             MeshClientService.markA11yUsed()
             return it
         }
-        if (enableOnDemand && cfg.onDemandA11y) {
+        if (enableOnDemand && cfg.onDemandA11y && !MeshClientService.isA11yManualDisabled()) {
             if (MeshClientService.setAccessibilityEnabled(context, true)) {
                 MeshClientService.appendLog("On-demand Accessibility -> ON")
                 val deadline = SystemClock.uptimeMillis() + 1600L
@@ -257,6 +257,7 @@ class AndroidToolExecutor(private val context: Context) {
             put("engine_mode", cfg.engineMode.name)
             put("shizuku_ready", shizuku() != null)
             put("accessibility_ready", ForgeDockAccessibilityService.instance != null)
+            put("a11y_manual_disabled", MeshClientService.isA11yManualDisabled())
             put("on_demand_a11y", cfg.onDemandA11y)
             put("auto_unlock_ready", cfg.autoUnlock && cfg.hasUnlockPin && !unlockFailedLockout.get())
             put("keep_connected", NodeConfig.shouldKeepConnected(context))
@@ -536,6 +537,84 @@ class AndroidToolExecutor(private val context: Context) {
         return execOpen(JSONObject().put("target", target))
     }
 
+    private data class SettleOutcome(
+        val skipped: Boolean,
+        val effectVerified: Boolean?,
+        val frameHashChanged: Boolean?,
+        val eventSeen: Boolean,
+        val elapsedMs: Long
+    )
+
+    private fun isDeviceLocked(): Boolean {
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        return km.isKeyguardLocked
+    }
+
+    private fun settleAfterAction(
+        svc: ForgeDockAccessibilityService?,
+        beforeHash: String?,
+        actionUptimeMs: Long,
+        settleMs: Int,
+        skipSettle: Boolean
+    ): SettleOutcome {
+        if (skipSettle || settleMs <= 0 || svc == null || beforeHash.isNullOrEmpty()) {
+            return SettleOutcome(
+                skipped = true,
+                effectVerified = null,
+                frameHashChanged = null,
+                eventSeen = false,
+                elapsedMs = 0L
+            )
+        }
+        val (w, h) = screenSize()
+        val started = SystemClock.uptimeMillis()
+        val deadline = started + settleMs.coerceIn(50, 1500).toLong()
+        var eventSeen = false
+        var hashChanged = false
+        var delayMs = 70L
+
+        while (true) {
+            val remaining = deadline - SystemClock.uptimeMillis()
+            if (remaining <= 0L) break
+            Thread.sleep(minOf(delayMs, remaining))
+            if (ForgeDockAccessibilityService.lastA11yEventUptimeMs() >= actionUptimeMs) {
+                eventSeen = true
+            }
+            val curHash = svc.computeStableFrameHash(w, h)
+            if (curHash != beforeHash) {
+                hashChanged = true
+                break
+            }
+            if (eventSeen) {
+                val extra = minOf(70L, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+                if (extra > 0L) Thread.sleep(extra)
+                val settledHash = svc.computeStableFrameHash(w, h)
+                if (settledHash != beforeHash) {
+                    hashChanged = true
+                }
+                break
+            }
+            delayMs = (delayMs + 40L).coerceAtMost(140L)
+        }
+
+        val elapsed = (SystemClock.uptimeMillis() - started).coerceAtLeast(0L)
+        return SettleOutcome(
+            skipped = false,
+            effectVerified = hashChanged || eventSeen,
+            frameHashChanged = hashChanged,
+            eventSeen = eventSeen,
+            elapsedMs = elapsed
+        )
+    }
+
+    private fun attachSettleFields(out: JSONObject, settle: SettleOutcome) {
+        if (!settle.skipped) {
+            settle.effectVerified?.let { out.put("effect_verified", it) }
+            settle.frameHashChanged?.let { out.put("frame_hash_changed", it) }
+            out.put("settle_ms_elapsed", settle.elapsedMs)
+        }
+    }
+
     private fun execClickAt(args: JSONObject): String {
         val x = args.optDouble("x", -1.0)
         val y = args.optDouble("y", -1.0)
@@ -548,6 +627,27 @@ class AndroidToolExecutor(private val context: Context) {
         val displayId = resolveDisplayId(args)
         ensureScreenReady(displayId, allowUnlock = true)
         val (px, py) = toPixel(x, y)
+        val (w, h) = screenSize()
+        val activeA11y = if (displayId == 0) a11y(enableOnDemand = false) else null
+
+        if (activeA11y != null) {
+            val hit = activeA11y.hitTestNode(px, py, w, h)
+            val targetCtx = SensitiveScreenGuard.TargetContext(
+                selfText = hit?.selfText.orEmpty(),
+                selfDesc = hit?.selfDesc.orEmpty(),
+                rowText = hit?.rowText.orEmpty(),
+                isPassword = hit?.isPassword ?: false,
+                targetSummary = hit?.selfText?.ifBlank { hit.selfDesc }.orEmpty().ifBlank { "click_at(${x.toInt()},${y.toInt()})" }
+            )
+            SensitiveScreenGuard.checkOrThrow(activeA11y, w, h, args, targetCtx, isLockscreen = isDeviceLocked())
+        }
+
+        val skipSettle = args.optBoolean("skip_settle", false) || isLongPress || displayId != 0
+        val settleMs = args.optInt("settle_ms", 450).coerceIn(0, 1500)
+        val beforeHash = if (!skipSettle && settleMs > 0 && activeA11y != null) {
+            activeA11y.computeStableFrameHash(w, h)
+        } else null
+        val actionUptimeMs = SystemClock.uptimeMillis()
 
         val engine = shizuku()?.let { sz ->
             val ok = if (isLongPress) {
@@ -567,12 +667,15 @@ class AndroidToolExecutor(private val context: Context) {
             "accessibility"
         } ?: throw IllegalStateException("No control engine active")
 
+        val settle = settleAfterAction(activeA11y, beforeHash, actionUptimeMs, settleMs, skipSettle)
+
         val res = JSONObject().apply {
             put("ok", true)
             put("action", if (isLongPress) "long_press" else "click_at")
             put("engine", engine)
             put("display_id", displayId)
             put("pixel", JSONArray().put(px.toInt()).put(py.toInt()))
+            attachSettleFields(this, settle)
         }
         return maybeAttachPostScreenshot(res, args, 400)
     }
@@ -582,8 +685,25 @@ class AndroidToolExecutor(private val context: Context) {
         val svc = a11y(enableOnDemand = true)
             ?: throw IllegalStateException("desktop_click(ref_id) requires Accessibility snapshot; use desktop_click_at(x,y) in Shizuku Stealth mode")
         val cached = svc.getCachedRef(refId) ?: throw IllegalArgumentException("Unknown or stale ref_id: $refId")
-        val px = cached.bounds.centerX().toFloat()
-        val py = cached.bounds.centerY().toFloat()
+        val (w, h) = screenSize()
+        val info = svc.inspectRef(refId, w, h)
+        val targetCtx = SensitiveScreenGuard.TargetContext(
+            selfText = info?.selfText.orEmpty().ifBlank { cached.text },
+            selfDesc = info?.selfDesc.orEmpty(),
+            rowText = info?.rowText.orEmpty(),
+            isPassword = info?.isPassword ?: false,
+            targetSummary = info?.selfText?.ifBlank { info.selfDesc }.orEmpty().ifBlank { cached.text.ifBlank { refId } }
+        )
+        SensitiveScreenGuard.checkOrThrow(svc, w, h, args, targetCtx, isLockscreen = isDeviceLocked())
+
+        val bounds = info?.bounds ?: cached.bounds
+        val px = bounds.centerX().toFloat()
+        val py = bounds.centerY().toFloat()
+
+        val skipSettle = args.optBoolean("skip_settle", false)
+        val settleMs = args.optInt("settle_ms", 450).coerceIn(0, 1500)
+        val beforeHash = if (!skipSettle && settleMs > 0) svc.computeStableFrameHash(w, h) else null
+        val actionUptimeMs = SystemClock.uptimeMillis()
 
         val engine = shizuku()?.let { sz ->
             sz.injectTapDisplay(px, py, 1, 0)
@@ -593,11 +713,23 @@ class AndroidToolExecutor(private val context: Context) {
             "accessibility"
         }
 
+        var settle = settleAfterAction(svc, beforeHash, actionUptimeMs, settleMs, skipSettle)
+        var fallbackUsed: String? = null
+        if (!settle.skipped && settle.effectVerified == false && !settle.eventSeen && info?.inWebView != true) {
+            val fbUptime = SystemClock.uptimeMillis()
+            if (svc.performActionClickRef(refId)) {
+                fallbackUsed = "a11y_action_click"
+                settle = settleAfterAction(svc, beforeHash, fbUptime, settleMs.coerceAtMost(350), false)
+            }
+        }
+
         val res = JSONObject().apply {
             put("ok", true)
             put("action", "click")
             put("ref_id", refId)
             put("engine", engine)
+            if (fallbackUsed != null) put("fallback_used", fallbackUsed)
+            attachSettleFields(this, settle)
         }
         return maybeAttachPostScreenshot(res, args, 350)
     }
@@ -696,6 +828,29 @@ class AndroidToolExecutor(private val context: Context) {
         val displayId = resolveDisplayId(args)
         ensureScreenReady(displayId, allowUnlock = true)
         val hasCoords = args.has("x") && args.has("y")
+        if (displayId == 0) {
+            val guardA11y = a11y(enableOnDemand = false)
+            if (guardA11y != null) {
+                val (gw, gh) = screenSize()
+                val targetInfo = when {
+                    refId != null -> guardA11y.inspectRef(refId, gw, gh)
+                    hasCoords -> {
+                        val (tx, ty) = toPixel(args.optDouble("x"), args.optDouble("y"))
+                        guardA11y.hitTestNode(tx, ty, gw, gh)
+                    }
+                    else -> null
+                }
+                val isPwd = (targetInfo?.isPassword == true) || guardA11y.isFocusedNodePassword()
+                val targetCtx = SensitiveScreenGuard.TargetContext(
+                    selfText = targetInfo?.selfText.orEmpty(),
+                    selfDesc = targetInfo?.selfDesc.orEmpty(),
+                    rowText = targetInfo?.rowText.orEmpty(),
+                    isPassword = isPwd,
+                    targetSummary = targetInfo?.selfText?.ifBlank { targetInfo.selfDesc }.orEmpty().ifBlank { "input_text" }
+                )
+                SensitiveScreenGuard.checkOrThrow(guardA11y, gw, gh, args, targetCtx, isLockscreen = isDeviceLocked())
+            }
+        }
         if (hasCoords) {
             val (px, py) = toPixel(args.optDouble("x"), args.optDouble("y"))
             shizuku()?.injectTapDisplay(px, py, 1, displayId) ?: a11y(enableOnDemand = true)?.clickAtPixel(px, py, 1)
@@ -880,6 +1035,21 @@ class AndroidToolExecutor(private val context: Context) {
             throw IllegalStateException("click_text timed out: text='${text.orEmpty()}', near_text='${nearText.orEmpty()}'")
         }
 
+        val info = svc.inspectRef(resolved.refId, w, h)
+        val targetCtx = SensitiveScreenGuard.TargetContext(
+            selfText = info?.selfText.orEmpty().ifBlank { resolved.label },
+            selfDesc = info?.selfDesc.orEmpty(),
+            rowText = resolved.rowText.ifBlank { info?.rowText.orEmpty() },
+            isPassword = info?.isPassword ?: false,
+            targetSummary = resolved.label.ifBlank { info?.selfText.orEmpty() }
+        )
+        SensitiveScreenGuard.checkOrThrow(svc, w, h, args, targetCtx, isLockscreen = isDeviceLocked())
+
+        val skipSettle = args.optBoolean("skip_settle", false)
+        val settleMs = args.optInt("settle_ms", 450).coerceIn(0, 1500)
+        val beforeHash = if (!skipSettle && settleMs > 0) svc.computeStableFrameHash(w, h) else null
+        val actionUptimeMs = SystemClock.uptimeMillis()
+
         val px = resolved.bounds.centerX().toFloat()
         val py = resolved.bounds.centerY().toFloat()
         val engine = shizuku()?.let { sz ->
@@ -894,6 +1064,16 @@ class AndroidToolExecutor(private val context: Context) {
             "accessibility"
         }
 
+        var settle = settleAfterAction(svc, beforeHash, actionUptimeMs, settleMs, skipSettle)
+        var fallbackUsed: String? = null
+        if (!settle.skipped && settle.effectVerified == false && !settle.eventSeen && count == 1 && info?.inWebView != true) {
+            val fbUptime = SystemClock.uptimeMillis()
+            if (svc.performActionClickRef(resolved.refId)) {
+                fallbackUsed = "a11y_action_click"
+                settle = settleAfterAction(svc, beforeHash, fbUptime, settleMs.coerceAtMost(350), false)
+            }
+        }
+
         return JSONObject().apply {
             put("ok", true)
             put("action", "click_text")
@@ -903,6 +1083,8 @@ class AndroidToolExecutor(private val context: Context) {
             if (resolved.rowText.isNotEmpty()) put("row_text", resolved.rowText)
             put("center_1000", JSONArray().put(resolved.centerNormX).put(resolved.centerNormY))
             put("engine", engine)
+            if (fallbackUsed != null) put("fallback_used", fallbackUsed)
+            attachSettleFields(this, settle)
             put("elapsed_ms", elapsed)
         }
     }
@@ -984,8 +1166,24 @@ class AndroidToolExecutor(private val context: Context) {
         val completed = JSONArray()
         val stepResults = JSONArray()
         val started = System.currentTimeMillis()
+        val parentApprovedHash = args.optString(SensitiveScreenGuard.APPROVED_HASH_KEY, "").trim()
+        val hasParentSettleMs = args.has("settle_ms")
+        val parentSettleMs = args.optInt("settle_ms", 450)
+        val hasParentSkipSettle = args.has("skip_settle")
+        val parentSkipSettle = args.optBoolean("skip_settle", false)
+
         for (i in 0 until count) {
-            val step = steps.getJSONObject(i)
+            val rawStep = steps.getJSONObject(i)
+            val step = JSONObject(rawStep.toString())
+            if (parentApprovedHash.isNotEmpty() && !step.has(SensitiveScreenGuard.APPROVED_HASH_KEY)) {
+                step.put(SensitiveScreenGuard.APPROVED_HASH_KEY, parentApprovedHash)
+            }
+            if (hasParentSettleMs && !step.has("settle_ms")) {
+                step.put("settle_ms", parentSettleMs)
+            }
+            if (hasParentSkipSettle && !step.has("skip_settle")) {
+                step.put("skip_settle", parentSkipSettle)
+            }
             val action = step.optString("action", "")
             val stepOut = JSONObject().apply {
                 put("index", i)
@@ -993,7 +1191,12 @@ class AndroidToolExecutor(private val context: Context) {
                 put("status", "ok")
             }
             when (action) {
-                "click" -> execClickRef(step)
+                "click" -> {
+                    val c = JSONObject(execClickRef(step))
+                    if (c.has("effect_verified")) stepOut.put("effect_verified", c.optBoolean("effect_verified"))
+                    if (c.has("fallback_used")) stepOut.put("fallback_used", c.optString("fallback_used"))
+                    if (c.has("settle_ms_elapsed")) stepOut.put("settle_ms_elapsed", c.optLong("settle_ms_elapsed"))
+                }
                 "click_text" -> {
                     val ct = execClickText(step)
                     stepOut.put("status", if (ct.optBoolean("skipped", false)) "skipped" else "ok")
@@ -1001,9 +1204,16 @@ class AndroidToolExecutor(private val context: Context) {
                     if (ct.has("label")) stepOut.put("label", ct.optString("label"))
                     if (ct.has("row_text")) stepOut.put("row_text", ct.optString("row_text"))
                     if (ct.has("center_1000")) stepOut.put("center_1000", ct.optJSONArray("center_1000"))
+                    if (ct.has("effect_verified")) stepOut.put("effect_verified", ct.optBoolean("effect_verified"))
+                    if (ct.has("fallback_used")) stepOut.put("fallback_used", ct.optString("fallback_used"))
+                    if (ct.has("settle_ms_elapsed")) stepOut.put("settle_ms_elapsed", ct.optLong("settle_ms_elapsed"))
                     stepOut.put("elapsed_ms", ct.optLong("elapsed_ms", 0L))
                 }
-                "click_at" -> execClickAt(step)
+                "click_at" -> {
+                    val ca = JSONObject(execClickAt(step))
+                    if (ca.has("effect_verified")) stepOut.put("effect_verified", ca.optBoolean("effect_verified"))
+                    if (ca.has("settle_ms_elapsed")) stepOut.put("settle_ms_elapsed", ca.optLong("settle_ms_elapsed"))
+                }
                 "scroll_at" -> execScrollAt(step)
                 "drag", "swipe" -> execDrag(step)
                 "pinch" -> execPinch(step)
