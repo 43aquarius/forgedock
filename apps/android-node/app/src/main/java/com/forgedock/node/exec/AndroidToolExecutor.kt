@@ -259,6 +259,8 @@ class AndroidToolExecutor(private val context: Context) {
             put("accessibility_ready", ForgeDockAccessibilityService.instance != null)
             put("on_demand_a11y", cfg.onDemandA11y)
             put("auto_unlock_ready", cfg.autoUnlock && cfg.hasUnlockPin && !unlockFailedLockout.get())
+            put("keep_connected", NodeConfig.shouldKeepConnected(context))
+            put("last_inbound_age_ms", MeshClientService.lastInboundAgeMs())
             put("virtual_display_id", virtualDisplayId)
             put("cpu", JSONObject().apply {
                 put("cores", Runtime.getRuntime().availableProcessors())
@@ -431,6 +433,8 @@ class AndroidToolExecutor(private val context: Context) {
         val first = args.optBoolean("first", false)
         val countOnly = args.optBoolean("count", false)
         val visibleOnly = args.optBoolean("visible_only", true)
+        val includeContext = args.optBoolean("include_context", true)
+        val nearText = args.optString("near_text", "").ifBlank { null }
         return svc.findElements(
             screenW = w,
             screenH = h,
@@ -444,7 +448,9 @@ class AndroidToolExecutor(private val context: Context) {
             limit = limit,
             first = first,
             countOnly = countOnly,
-            visibleOnly = visibleOnly
+            visibleOnly = visibleOnly,
+            includeContext = includeContext,
+            nearText = nearText
         ).toString()
     }
 
@@ -814,6 +820,93 @@ class AndroidToolExecutor(private val context: Context) {
         return maybeAttachPostScreenshot(res, args, 300)
     }
 
+    private fun execClickText(args: JSONObject): JSONObject {
+        val text = args.optString("text", "").ifBlank { null }
+        val nearText = args.optString("near_text", "").ifBlank { null }
+        if (text == null && nearText == null) {
+            throw IllegalArgumentException("click_text requires 'text' or 'near_text'")
+        }
+        val role = args.optString("role", "").ifBlank { null }
+        val nativeId = args.optString("native_id", "").ifBlank { null }
+        val rootRef = args.optString("root_ref", "").ifBlank { null }
+        val exact = args.optBoolean("exact", false)
+        val nth = args.optInt("nth", 0).coerceIn(0, 20)
+        val visibleOnly = args.optBoolean("visible_only", true)
+        val optional = args.optBoolean("optional", false)
+        val count = args.optInt("count", 1).coerceIn(1, 3)
+        val timeoutMs = args.optInt("timeout_ms", 2000).coerceIn(100, 15000)
+
+        ensureScreenReady(0, allowUnlock = true)
+        val (w, h) = screenSize()
+        val svc = a11y(enableOnDemand = true)
+            ?: throw IllegalStateException("click_text requires Accessibility Service")
+
+        val started = SystemClock.uptimeMillis()
+        val deadline = started + timeoutMs.toLong()
+        var delayMs = 150L
+        var resolved: ForgeDockAccessibilityService.ResolvedTextTarget? = null
+
+        while (true) {
+            resolved = svc.resolveTextTarget(
+                screenW = w,
+                screenH = h,
+                text = text,
+                nearText = nearText,
+                role = role,
+                nativeId = nativeId,
+                exact = exact,
+                rootRef = rootRef,
+                nth = nth,
+                visibleOnly = visibleOnly
+            )
+            if (resolved != null) break
+            val remaining = deadline - SystemClock.uptimeMillis()
+            if (remaining <= 0L) break
+            Thread.sleep(minOf(delayMs, remaining))
+            delayMs = (delayMs * 2L).coerceAtMost(400L)
+        }
+
+        val elapsed = SystemClock.uptimeMillis() - started
+        if (resolved == null) {
+            if (optional) {
+                return JSONObject().apply {
+                    put("ok", true)
+                    put("action", "click_text")
+                    put("matched", false)
+                    put("skipped", true)
+                    put("elapsed_ms", elapsed)
+                }
+            }
+            throw IllegalStateException("click_text timed out: text='${text.orEmpty()}', near_text='${nearText.orEmpty()}'")
+        }
+
+        val px = resolved.bounds.centerX().toFloat()
+        val py = resolved.bounds.centerY().toFloat()
+        val engine = shizuku()?.let { sz ->
+            if (!sz.injectTapDisplay(px, py, count, 0)) {
+                throw IllegalStateException("Shizuku tap failed for click_text(${resolved.label})")
+            }
+            "shizuku"
+        } ?: run {
+            if (!svc.clickAtPixel(px, py, count)) {
+                throw IllegalStateException("Accessibility tap failed for click_text(${resolved.label})")
+            }
+            "accessibility"
+        }
+
+        return JSONObject().apply {
+            put("ok", true)
+            put("action", "click_text")
+            put("matched", true)
+            put("ref_id", resolved.refId)
+            if (resolved.label.isNotEmpty()) put("label", resolved.label)
+            if (resolved.rowText.isNotEmpty()) put("row_text", resolved.rowText)
+            put("center_1000", JSONArray().put(resolved.centerNormX).put(resolved.centerNormY))
+            put("engine", engine)
+            put("elapsed_ms", elapsed)
+        }
+    }
+
     private fun execBatch(args: JSONObject): String {
         val steps = args.optJSONArray("steps") ?: throw IllegalArgumentException("Missing 'steps'")
         if (steps.length() > 12) {
@@ -829,6 +922,13 @@ class AndroidToolExecutor(private val context: Context) {
                 "click" -> {
                     if (step.optString("ref_id", "").isEmpty()) {
                         throw IllegalArgumentException("step[$i] 'click' requires 'ref_id'")
+                    }
+                }
+                "click_text" -> {
+                    val hasText = step.optString("text", "").isNotBlank()
+                    val hasNear = step.optString("near_text", "").isNotBlank()
+                    if (!hasText && !hasNear) {
+                        throw IllegalArgumentException("step[$i] 'click_text' requires 'text' or 'near_text'")
                     }
                 }
                 "click_at", "scroll_at" -> {
@@ -847,12 +947,14 @@ class AndroidToolExecutor(private val context: Context) {
                         throw IllegalArgumentException("step[$i] 'press' requires 'combo'")
                     }
                 }
-                "focus_window" -> {
+                "open_app", "focus_window" -> {
                     val target = step.optString("app", "").ifBlank {
-                        step.optString("target", "").ifBlank { args.optString("app", "") }
+                        step.optString("target", "").ifBlank {
+                            args.optString("app", "").ifBlank { args.optString("target", "") }
+                        }
                     }
                     if (target.isBlank()) {
-                        throw IllegalArgumentException("step[$i] 'focus_window' requires 'app' or 'target'")
+                        throw IllegalArgumentException("step[$i] '$action' requires 'app' or 'target'")
                     }
                 }
                 "expect_text", "expect_gone" -> {
@@ -880,24 +982,52 @@ class AndroidToolExecutor(private val context: Context) {
         }
 
         val completed = JSONArray()
+        val stepResults = JSONArray()
         val started = System.currentTimeMillis()
         for (i in 0 until count) {
             val step = steps.getJSONObject(i)
             val action = step.optString("action", "")
+            val stepOut = JSONObject().apply {
+                put("index", i)
+                put("action", action)
+                put("status", "ok")
+            }
             when (action) {
                 "click" -> execClickRef(step)
+                "click_text" -> {
+                    val ct = execClickText(step)
+                    stepOut.put("status", if (ct.optBoolean("skipped", false)) "skipped" else "ok")
+                    stepOut.put("matched", ct.optBoolean("matched", false))
+                    if (ct.has("label")) stepOut.put("label", ct.optString("label"))
+                    if (ct.has("row_text")) stepOut.put("row_text", ct.optString("row_text"))
+                    if (ct.has("center_1000")) stepOut.put("center_1000", ct.optJSONArray("center_1000"))
+                    stepOut.put("elapsed_ms", ct.optLong("elapsed_ms", 0L))
+                }
                 "click_at" -> execClickAt(step)
                 "scroll_at" -> execScrollAt(step)
                 "drag", "swipe" -> execDrag(step)
                 "pinch" -> execPinch(step)
                 "type", "input_paste" -> execInputText(step)
                 "press" -> execPress(step)
-                "wait" -> Thread.sleep(step.optLong("ms", 300L).coerceIn(0L, 5000L))
-                "focus_window" -> {
+                "wait" -> {
+                    val ms = step.optLong("ms", 300L).coerceIn(0L, 15000L)
+                    Thread.sleep(ms)
+                    stepOut.put("ms", ms)
+                }
+                "open_app", "focus_window" -> {
                     val target = step.optString("app", "").ifBlank {
-                        step.optString("target", "").ifBlank { args.optString("app", "") }
+                        step.optString("target", "").ifBlank {
+                            args.optString("app", "").ifBlank { args.optString("target", "") }
+                        }
                     }
-                    execOpen(JSONObject().put("target", target))
+                    val openArgs = JSONObject().put("target", target)
+                    if (step.has("screen")) openArgs.put("screen", step.optInt("screen"))
+                    else if (args.has("screen")) openArgs.put("screen", args.optInt("screen"))
+                    if (step.has("virtual_display")) openArgs.put("virtual_display", step.optBoolean("virtual_display"))
+                    else if (args.has("virtual_display")) openArgs.put("virtual_display", args.optBoolean("virtual_display"))
+                    val opened = JSONObject(execOpen(openArgs))
+                    stepOut.put("opened", opened.optString("opened", target))
+                    stepOut.put("engine", opened.optString("engine", ""))
                 }
                 "expect_text" -> {
                     val q = step.optString("text", "")
@@ -906,6 +1036,9 @@ class AndroidToolExecutor(private val context: Context) {
                     if (!wRes.optBoolean("matched", false)) {
                         throw IllegalStateException("step[$i] expect_text timed out: $q")
                     }
+                    stepOut.put("status", "matched")
+                    stepOut.put("text", q)
+                    stepOut.put("elapsed_ms", wRes.optLong("elapsed_ms", 0L))
                 }
                 "expect_gone" -> {
                     val q = step.optString("text", "")
@@ -914,14 +1047,19 @@ class AndroidToolExecutor(private val context: Context) {
                     if (!wRes.optBoolean("matched", false)) {
                         throw IllegalStateException("step[$i] expect_gone timed out: $q")
                     }
+                    stepOut.put("status", "matched")
+                    stepOut.put("text", q)
+                    stepOut.put("elapsed_ms", wRes.optLong("elapsed_ms", 0L))
                 }
                 else -> throw IllegalArgumentException("Unsupported batch action on Android: $action")
             }
             completed.put(action)
+            stepResults.put(stepOut)
         }
         val res = JSONObject().apply {
             put("ok", true)
             put("completed_steps", completed)
+            put("step_results", stepResults)
             put("elapsed_ms", System.currentTimeMillis() - started)
         }
         return maybeAttachPostScreenshot(res, args, 350)

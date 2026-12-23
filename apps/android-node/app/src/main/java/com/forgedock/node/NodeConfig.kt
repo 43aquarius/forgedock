@@ -24,13 +24,15 @@ data class NodeSettings(
     val engineMode: EngineMode,
     val onDemandA11y: Boolean = false,
     val autoUnlock: Boolean = false,
-    val hasUnlockPin: Boolean = false
+    val hasUnlockPin: Boolean = false,
+    val keepConnected: Boolean = false
 )
 
 object NodeConfig {
     private const val PREFS = "forgedock_node_prefs"
     private const val KEY_UNLOCK_PIN_ENC = "unlock_pin_enc"
     private const val KEYSTORE_ALIAS = "forgedock_unlock_pin_v1"
+    private const val KEY_KEEP_CONNECTED = "keep_connected"
 
     fun load(context: Context): NodeSettings {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -45,7 +47,8 @@ object NodeConfig {
             engineMode = mode,
             onDemandA11y = sp.getBoolean("on_demand_a11y", false),
             autoUnlock = sp.getBoolean("auto_unlock", false),
-            hasUnlockPin = hasPin
+            hasUnlockPin = hasPin,
+            keepConnected = sp.getBoolean(KEY_KEEP_CONNECTED, false)
         )
     }
 
@@ -58,6 +61,17 @@ object NodeConfig {
             .putBoolean("on_demand_a11y", settings.onDemandA11y)
             .putBoolean("auto_unlock", settings.autoUnlock)
             .apply()
+    }
+
+    fun setKeepConnected(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_KEEP_CONNECTED, enabled)
+            .commit()
+    }
+
+    fun shouldKeepConnected(context: Context): Boolean {
+        val cfg = load(context)
+        return cfg.keepConnected && cfg.hubUrl.isNotBlank() && cfg.token.isNotBlank()
     }
 
     fun saveUnlockPin(context: Context, pin: String): Boolean {

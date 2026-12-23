@@ -182,7 +182,7 @@ object AppUpdater {
         val sz = ShizukuManager.ensureBound(context)
         if (sz != null) {
             val qPath = "'" + apkFile.absolutePath.replace("'", "'\\''") + "'"
-            val cmd = "(sleep 1; pm install -r $qPath && am start -n com.forgedock.node/.MainActivity) </dev/null >/dev/null 2>&1 &"
+            val cmd = "setsid sh -c 'sleep 1; pm install -r \"\$1\" && (am broadcast -a com.forgedock.node.KEEPALIVE_TICK -n com.forgedock.node/.mesh.BootAndUpgradeReceiver || am start -n com.forgedock.node/.MainActivity)' _ $qPath </dev/null >/dev/null 2>&1 &"
             val launched = runCatching {
                 sz.execShell(cmd, 5)
                 true

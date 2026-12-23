@@ -1,7 +1,9 @@
 package com.forgedock.node.mesh
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
+import android.app.PendingIntent
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
@@ -14,14 +16,18 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.forgedock.node.EngineMode
+import com.forgedock.node.MainActivity
 import com.forgedock.node.NodeConfig
 import com.forgedock.node.a11y.ForgeDockAccessibilityService
 import com.forgedock.node.exec.AndroidToolExecutor
 import com.forgedock.node.shizuku.ShizukuManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +39,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -45,14 +52,20 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
 
 class MeshClientService : Service() {
 
     companion object {
         const val ACTION_START = "com.forgedock.node.START"
         const val ACTION_STOP = "com.forgedock.node.STOP"
+        const val ACTION_ENSURE_CONNECTED = "com.forgedock.node.ENSURE_CONNECTED"
+        const val ACTION_KEEPALIVE_TICK = "com.forgedock.node.KEEPALIVE_TICK"
         private const val CH_ID = "forgedock_mesh_channel"
         private const val NOTIF_ID = 1001
+        private const val WATCHDOG_REQ_CODE = 4301
+        private const val WATCHDOG_INTERVAL_MS = 15 * 60_000L
+        private const val INBOUND_ZOMBIE_TIMEOUT_MS = 65_000L
         const val A11Y_COMPONENT =
             "com.forgedock.node/com.forgedock.node.a11y.ForgeDockAccessibilityService"
         private const val ON_DEMAND_IDLE_MS = 60_000L
@@ -67,9 +80,61 @@ class MeshClientService : Service() {
         val logs: StateFlow<String> = _logs
 
         private val lastA11yUseMs = AtomicLong(0L)
+        private val lastInboundElapsedMs = AtomicLong(0L)
 
         fun markA11yUsed() {
             lastA11yUseMs.set(System.currentTimeMillis())
+        }
+
+        fun lastInboundAgeMs(): Long {
+            val ts = lastInboundElapsedMs.get()
+            if (ts <= 0L) return -1L
+            return (SystemClock.elapsedRealtime() - ts).coerceAtLeast(0L)
+        }
+
+        fun ensureRunning(context: Context, reason: String = "manual"): Boolean {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, MeshClientService::class.java).apply {
+                action = ACTION_ENSURE_CONNECTED
+                putExtra("reason", reason)
+            }
+            return runCatching {
+                ContextCompat.startForegroundService(appCtx, intent)
+                true
+            }.onFailure { e ->
+                appendLog("ensureRunning($reason) deferred: ${e.message}")
+            }.getOrDefault(false)
+        }
+
+        private fun buildWatchdogPendingIntent(context: Context): PendingIntent {
+            val intent = Intent(context.applicationContext, BootAndUpgradeReceiver::class.java).apply {
+                action = ACTION_KEEPALIVE_TICK
+            }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            return PendingIntent.getBroadcast(context.applicationContext, WATCHDOG_REQ_CODE, intent, flags)
+        }
+
+        fun scheduleKeepaliveWatchdog(context: Context, delayMs: Long = WATCHDOG_INTERVAL_MS) {
+            val appCtx = context.applicationContext
+            if (!NodeConfig.shouldKeepConnected(appCtx)) return
+            runCatching {
+                val am = appCtx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val triggerAt = SystemClock.elapsedRealtime() + delayMs.coerceAtLeast(1500L)
+                val pi = buildWatchdogPendingIntent(appCtx)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                } else {
+                    am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                }
+            }
+        }
+
+        fun cancelKeepaliveWatchdog(context: Context) {
+            val appCtx = context.applicationContext
+            runCatching {
+                val am = appCtx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                am.cancel(buildWatchdogPendingIntent(appCtx))
+            }
         }
 
         fun appendLog(msg: String) {
@@ -136,6 +201,8 @@ class MeshClientService : Service() {
     private var activeWs: WebSocket? = null
     @Volatile
     private var activeClosedSignal: CompletableDeferred<Unit>? = null
+    @Volatile
+    private var activeBackoffSignal: CompletableDeferred<Unit>? = null
     private lateinit var executor: AndroidToolExecutor
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -156,24 +223,91 @@ class MeshClientService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        val action = intent?.action
+        if (action == ACTION_STOP) {
+            NodeConfig.setKeepConnected(applicationContext, false)
+            cancelKeepaliveWatchdog(applicationContext)
             stopMesh()
             stopSelf()
             return START_NOT_STICKY
         }
-        startForeground(NOTIF_ID, buildNotification("Connecting to Hub..."))
-        startMeshLoop()
+
+        if (action == ACTION_START) {
+            NodeConfig.setKeepConnected(applicationContext, true)
+        }
+
+        startForeground(NOTIF_ID, buildNotification(_status.value.ifBlank { "Connecting to Hub..." }))
+
+        if (action != ACTION_START && !NodeConfig.shouldKeepConnected(applicationContext)) {
+            appendLog("Keep-connected disabled; stopping idle service")
+            cancelKeepaliveWatchdog(applicationContext)
+            stopMesh()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val reason = intent?.getStringExtra("reason") ?: (action ?: "sticky_restart")
+        if (action == null) {
+            appendLog("Service restarted by OS (START_STICKY)")
+        } else if (action == ACTION_ENSURE_CONNECTED) {
+            appendLog("Keepalive ensure ($reason)")
+        }
+
+        scheduleKeepaliveWatchdog(applicationContext, WATCHDOG_INTERVAL_MS)
+        startMeshLoop(forceProbe = (action == ACTION_ENSURE_CONNECTED || action == ACTION_KEEPALIVE_TICK))
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (NodeConfig.shouldKeepConnected(applicationContext)) {
+            appendLog("Task removed; scheduling 2s keepalive self-heal")
+            scheduleKeepaliveWatchdog(applicationContext, 2_000L)
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        val shouldRevive = NodeConfig.shouldKeepConnected(applicationContext)
         executor.releaseVirtualDisplay()
         unregisterNetworkMonitor()
         stopMesh()
         scope.cancel()
+        if (shouldRevive) {
+            appendLog("Service destroyed unexpectedly; scheduling 5s revive")
+            scheduleKeepaliveWatchdog(applicationContext, 5_000L)
+        }
         super.onDestroy()
+    }
+
+    private fun wakeBackoff() {
+        activeBackoffSignal?.complete(Unit)
+    }
+
+    private fun probeOrResetStaleSocket(reason: String, staleThresholdMs: Long) {
+        val ws = activeWs
+        if (ws == null) {
+            wakeBackoff()
+            return
+        }
+        val idleMs = lastInboundAgeMs()
+        if (idleMs > staleThresholdMs) {
+            appendLog("$reason: inbound silent ${idleMs / 1000}s, resetting socket...")
+            ws.cancel()
+            activeClosedSignal?.complete(Unit)
+            wakeBackoff()
+        }
+    }
+
+    private fun acquireShortWakeLock(tag: String, timeoutMs: Long): PowerManager.WakeLock? {
+        return runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ForgeDock:$tag").apply {
+                setReferenceCounted(false)
+                acquire(timeoutMs)
+            }
+        }.getOrNull()
     }
 
     private fun registerNetworkMonitor() {
@@ -184,8 +318,13 @@ class MeshClientService : Service() {
                 .build()
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if (_running.value && activeWs == null) {
-                        appendLog("Network available, triggering reconnect...")
+                    if (_running.value) {
+                        if (activeWs == null) {
+                            appendLog("Network available, reconnecting immediately...")
+                            wakeBackoff()
+                        } else {
+                            probeOrResetStaleSocket("Network changed", 25_000L)
+                        }
                     }
                 }
 
@@ -235,97 +374,131 @@ class MeshClientService : Service() {
         }
     }
 
-    private fun startMeshLoop() {
-        if (_running.value) return
+    private fun startMeshLoop(forceProbe: Boolean = false) {
+        if (_running.value && connectJob?.isActive == true) {
+            if (forceProbe) {
+                probeOrResetStaleSocket("Watchdog probe", 45_000L)
+            }
+            return
+        }
         _running.value = true
         connectJob?.cancel()
         connectJob = scope.launch {
-            var backoffMs = 1000L
+            var backoffMs = 1_000L
             while (isActive && _running.value) {
-                val cfg = NodeConfig.load(applicationContext)
-                if (cfg.hubUrl.isBlank() || cfg.token.isBlank()) {
-                    _status.value = "Error: Hub URL or Token empty"
-                    appendLog("Missing Hub URL or Token")
-                    _running.value = false
-                    break
-                }
-
-                maintainAccessibilityPolicy()
-
-                val arch = Build.SUPPORTED_ABIS.firstOrNull() ?: "aarch64"
-                val url = buildString {
-                    append(cfg.hubUrl.trimEnd('/'))
-                    append("?node_id=").append(URLEncoder.encode(cfg.nodeId, "UTF-8"))
-                    append("&os=android")
-                    append("&arch=").append(URLEncoder.encode(arch, "UTF-8"))
-                    append("&token=").append(URLEncoder.encode(cfg.token, "UTF-8"))
-                }
-
-                val closedSignal = CompletableDeferred<Unit>()
-                activeClosedSignal = closedSignal
-                _status.value = "Connecting to ${cfg.hubUrl}..."
-                appendLog("Connecting as '${cfg.nodeId}' (${cfg.engineMode.name})...")
-
-                val req = Request.Builder().url(url).build()
-                val ws = httpClient.newWebSocket(req, object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        backoffMs = 1000L
-                        _status.value = "Connected (${cfg.nodeId})"
-                        updateNotification("Connected: ${cfg.nodeId}")
-                        appendLog("Connected to Hub!")
+                try {
+                    val cfg = NodeConfig.load(applicationContext)
+                    if (cfg.hubUrl.isBlank() || cfg.token.isBlank()) {
+                        _status.value = "Error: Hub URL or Token empty"
+                        appendLog("Missing Hub URL or Token")
+                        _running.value = false
+                        break
                     }
 
-                    override fun onMessage(webSocket: WebSocket, text: String) {
-                        handleIncomingFrame(webSocket, text)
+                    maintainAccessibilityPolicy()
+
+                    val arch = Build.SUPPORTED_ABIS.firstOrNull() ?: "aarch64"
+                    val url = buildString {
+                        append(cfg.hubUrl.trimEnd('/'))
+                        append("?node_id=").append(URLEncoder.encode(cfg.nodeId, "UTF-8"))
+                        append("&os=android")
+                        append("&arch=").append(URLEncoder.encode(arch, "UTF-8"))
+                        append("&token=").append(URLEncoder.encode(cfg.token, "UTF-8"))
                     }
 
-                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                        webSocket.close(1000, null)
-                    }
+                    val closedSignal = CompletableDeferred<Unit>()
+                    activeClosedSignal = closedSignal
+                    _status.value = "Connecting to ${cfg.hubUrl}..."
+                    appendLog("Connecting as '${cfg.nodeId}' (${cfg.engineMode.name})...")
 
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        appendLog("Disconnected ($code $reason)")
-                        closedSignal.complete(Unit)
-                    }
-
-                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        appendLog("WS error: ${t.message}")
-                        closedSignal.complete(Unit)
-                    }
-                })
-                activeWs = ws
-
-                // Periodic ForgeDock Heartbeat + half-open detection + Accessibility policy
-                val hbJob = launch {
-                    while (isActive && !closedSignal.isCompleted) {
-                        delay(20_000)
-                        if (closedSignal.isCompleted) break
-                        val hb = JSONObject().apply {
-                            put("type", "heartbeat")
-                            put("node_id", cfg.nodeId)
-                            put("ts", System.currentTimeMillis() / 1000L)
+                    val req = Request.Builder().url(url).build()
+                    val ws = httpClient.newWebSocket(req, object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            backoffMs = 1_000L
+                            lastInboundElapsedMs.set(SystemClock.elapsedRealtime())
+                            _status.value = "Connected (${cfg.nodeId})"
+                            updateNotification("Connected: ${cfg.nodeId}")
+                            appendLog("Connected to Hub!")
                         }
-                        val sent = runCatching { ws.send(hb.toString()) }.getOrDefault(false)
-                        if (!sent) {
-                            appendLog("Heartbeat failed (half-open socket), reconnecting...")
-                            ws.cancel()
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            lastInboundElapsedMs.set(SystemClock.elapsedRealtime())
+                            handleIncomingFrame(webSocket, text)
+                        }
+
+                        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                            webSocket.close(1000, null)
+                        }
+
+                        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                            appendLog("Disconnected ($code $reason)")
                             closedSignal.complete(Unit)
-                            break
                         }
-                        maintainAccessibilityPolicy()
-                    }
-                }
 
-                closedSignal.await()
-                hbJob.cancel()
-                activeWs = null
-                activeClosedSignal = null
+                        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                            appendLog("WS error: ${t.message}")
+                            closedSignal.complete(Unit)
+                        }
+                    })
+                    activeWs = ws
+
+                    // Periodic ForgeDock Heartbeat + inbound zombie detection + Accessibility policy + watchdog refresh
+                    val hbJob = launch {
+                        var tickCount = 0
+                        while (isActive && !closedSignal.isCompleted) {
+                            delay(20_000L)
+                            if (closedSignal.isCompleted) break
+                            tickCount++
+
+                            val idleInbound = lastInboundAgeMs()
+                            if (idleInbound > INBOUND_ZOMBIE_TIMEOUT_MS) {
+                                appendLog("No Hub heartbeat for ${idleInbound / 1000}s (zombie socket), reconnecting...")
+                                ws.cancel()
+                                closedSignal.complete(Unit)
+                                break
+                            }
+
+                            val hb = JSONObject().apply {
+                                put("type", "heartbeat")
+                                put("node_id", cfg.nodeId)
+                                put("ts", System.currentTimeMillis() / 1000L)
+                            }
+                            val sent = runCatching { ws.send(hb.toString()) }.getOrDefault(false)
+                            if (!sent) {
+                                appendLog("Heartbeat failed (half-open socket), reconnecting...")
+                                ws.cancel()
+                                closedSignal.complete(Unit)
+                                break
+                            }
+                            maintainAccessibilityPolicy()
+                            if (tickCount % 30 == 0) {
+                                scheduleKeepaliveWatchdog(applicationContext, WATCHDOG_INTERVAL_MS)
+                            }
+                        }
+                    }
+
+                    closedSignal.await()
+                    hbJob.cancel()
+                    activeWs = null
+                    activeClosedSignal = null
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    appendLog("Mesh loop error: ${t.message ?: t.javaClass.simpleName}")
+                    activeWs?.cancel()
+                    activeWs = null
+                    activeClosedSignal = null
+                }
 
                 if (!_running.value) break
-                _status.value = "Reconnecting in ${backoffMs / 1000}s..."
+                val waitMs = backoffMs + Random.nextLong(0L, 600L)
+                _status.value = "Reconnecting in ${waitMs / 1000}s..."
                 updateNotification("Reconnecting...")
-                delay(backoffMs)
-                backoffMs = (backoffMs * 2).coerceAtMost(20_000L)
+                val retrySignal = CompletableDeferred<Unit>()
+                activeBackoffSignal = retrySignal
+                withTimeoutOrNull(waitMs) { retrySignal.await() }
+                activeBackoffSignal = null
+                backoffMs = (backoffMs * 2L).coerceAtMost(30_000L)
             }
             _status.value = "Disconnected"
         }
@@ -333,45 +506,56 @@ class MeshClientService : Service() {
 
     private fun handleIncomingFrame(ws: WebSocket, text: String) {
         val frame = runCatching { JSONObject(text) }.getOrNull() ?: return
-        if (frame.optString("type") != "tool_invoke") return
+        val frameType = frame.optString("type")
+        if (frameType == "heartbeat") return
+        if (frameType != "tool_invoke") return
 
         val reqId = frame.optString("req_id", "")
         val tool = frame.optString("tool", "")
         val args = frame.optJSONObject("args") ?: JSONObject()
 
         scope.launch {
-            val t0 = System.currentTimeMillis()
-            appendLog("-> $tool")
-            val resp = JSONObject().apply {
-                put("type", "tool_result")
-                put("req_id", reqId)
-            }
+            val wl = acquireShortWakeLock("ToolExec", 70_000L)
             try {
-                val out = executor.execute(tool, args)
-                resp.put("ok", true)
-                resp.put("content", out)
-                appendLog("<- $tool OK (${System.currentTimeMillis() - t0}ms)")
-            } catch (e: Throwable) {
-                resp.put("ok", false)
-                resp.put("content", e.message ?: e.javaClass.simpleName)
-                appendLog("<- $tool ERR: ${e.message}")
-            }
-            val ok = runCatching { ws.send(resp.toString()) }.getOrDefault(false)
-            if (!ok) {
-                appendLog("Send failed for $tool, forcing reconnect...")
-                ws.cancel()
-                activeClosedSignal?.complete(Unit)
+                val t0 = System.currentTimeMillis()
+                appendLog("-> $tool")
+                val resp = JSONObject().apply {
+                    put("type", "tool_result")
+                    put("req_id", reqId)
+                }
+                try {
+                    val out = executor.execute(tool, args)
+                    resp.put("ok", true)
+                    resp.put("content", out)
+                    appendLog("<- $tool OK (${System.currentTimeMillis() - t0}ms)")
+                } catch (e: Throwable) {
+                    resp.put("ok", false)
+                    resp.put("content", e.message ?: e.javaClass.simpleName)
+                    appendLog("<- $tool ERR: ${e.message}")
+                }
+                val ok = runCatching { ws.send(resp.toString()) }.getOrDefault(false)
+                if (!ok) {
+                    appendLog("Send failed for $tool, forcing reconnect...")
+                    ws.cancel()
+                    activeClosedSignal?.complete(Unit)
+                }
+            } finally {
+                runCatching { if (wl?.isHeld == true) wl.release() }
             }
         }
     }
 
     private fun stopMesh() {
         _running.value = false
+        activeBackoffSignal?.complete(Unit)
+        activeBackoffSignal = null
         connectJob?.cancel()
+        connectJob = null
         activeWs?.close(1000, "User stopped")
         activeWs = null
         activeClosedSignal?.complete(Unit)
         activeClosedSignal = null
+        lastInboundElapsedMs.set(0L)
         _status.value = "Disconnected"
     }
 
@@ -385,10 +569,20 @@ class MeshClientService : Service() {
     }
 
     private fun buildNotification(text: String): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         return NotificationCompat.Builder(this, CH_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentTitle("ForgeDock Android Node")
             .setContentText(text)
+            .setContentIntent(pi)
             .setOngoing(true)
             .build()
     }

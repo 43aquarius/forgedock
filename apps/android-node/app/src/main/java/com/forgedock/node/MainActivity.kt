@@ -158,6 +158,10 @@ class MainActivity : AppCompatActivity() {
                 tvLogs.text = log
             }
         }
+
+        if (NodeConfig.shouldKeepConnected(this) && !MeshClientService.running.value) {
+            MeshClientService.ensureRunning(this, "activity_launch")
+        }
     }
 
     override fun onResume() {

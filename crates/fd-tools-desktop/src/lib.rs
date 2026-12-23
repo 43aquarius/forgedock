@@ -61,6 +61,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "value": { "type": "string", "description": "Match element value" },
                         "description": { "type": "string", "description": "Match accessibility description" },
                         "native_id": { "type": "string", "description": "Match native automation ID" },
+                        "near_text": { "type": "string", "description": "Optional anchor text on the same row/band to locate a nearby action or element" },
+                        "include_context": { "type": "boolean", "default": true, "description": "Include parent_ref, row_text, and nearby_actions context for each match (Android)" },
                         "exact": { "type": "boolean", "default": false },
                         "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 100 },
                         "first": { "type": "boolean", "default": false },
@@ -292,7 +294,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
             }),
             json!({
                 "name": "desktop_batch",
-                "description": "Execute a deterministic sequence of up to 12 desktop actions and inline assertions in a single MCP turn (focus_window, click, click_at, type, input_paste, press, scroll_at, wait, expect_text, expect_gone). Supports dry_run=true to validate steps without dispatching input.",
+                "description": "Execute a deterministic sequence of up to 12 desktop actions and inline assertions in a single MCP turn (open_app, focus_window, click, click_text, click_at, drag, swipe, type, input_paste, press, scroll_at, wait, expect_text, expect_gone). Supports dry_run=true to validate steps without dispatching input.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -307,7 +309,16 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "action": { "type": "string", "enum": ["focus_window", "click", "click_at", "drag", "swipe", "type", "input_paste", "press", "scroll_at", "wait", "expect_text", "expect_gone"] },
+                                    "action": { "type": "string", "enum": ["open_app", "focus_window", "click", "click_text", "click_at", "drag", "swipe", "type", "input_paste", "press", "scroll_at", "wait", "expect_text", "expect_gone"] },
+                                    "app": { "type": "string", "description": "Step-level app name or package (for open_app / focus_window)" },
+                                    "target": { "type": "string", "description": "Step-level target app, package, or URI (for open_app / focus_window)" },
+                                    "near_text": { "type": "string", "description": "Row anchor text for click_text (locate and click target on the same row)" },
+                                    "role": { "type": "string" },
+                                    "native_id": { "type": "string" },
+                                    "root_ref": { "type": "string" },
+                                    "exact": { "type": "boolean" },
+                                    "nth": { "type": "integer", "minimum": 0, "maximum": 20 },
+                                    "optional": { "type": "boolean", "description": "If true on click_text, skip instead of failing when target is not found" },
                                     "ref_id": { "type": "string" },
                                     "text": { "type": "string" },
                                     "combo": { "type": "string" },
@@ -320,13 +331,13 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                                     "replace": { "type": "boolean" },
                                     "submit": { "type": "boolean" },
                                     "headed": { "type": "boolean" },
-                                    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 10000 },
+                                    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 15000 },
                                     "from_x": { "type": "number" },
                                     "from_y": { "type": "number" },
                                     "to_x": { "type": "number" },
                                     "to_y": { "type": "number" },
                                     "duration_ms": { "type": "integer", "minimum": 50, "maximum": 5000 },
-                                    "ms": { "type": "integer", "minimum": 0, "maximum": 5000 }
+                                    "ms": { "type": "integer", "minimum": 0, "maximum": 15000 }
                                 },
                                 "required": ["action"]
                             }
@@ -1427,7 +1438,14 @@ fn exec_single_desktop_step(
                     .and_then(|v| v.as_str())
                     .with_context(|| format!("step[{}] missing 'action'", idx))?;
                 match action {
-                    "focus_window" | "wait" => {}
+                    "open_app" | "focus_window" | "wait" => {}
+                    "click_text" => {
+                        let has_t = step.get("text").and_then(|v| v.as_str()).map(|x| !x.trim().is_empty()).unwrap_or(false);
+                        let has_n = step.get("near_text").and_then(|v| v.as_str()).map(|x| !x.trim().is_empty()).unwrap_or(false);
+                        if !has_t && !has_n {
+                            bail!("step[{}] 'click_text' requires 'text' or 'near_text'", idx);
+                        }
+                    }
                     "click" => {
                         step.get("ref_id").and_then(|v| v.as_str()).with_context(|| format!("step[{}] 'click' requires 'ref_id'", idx))?;
                     }
@@ -1475,9 +1493,48 @@ fn exec_single_desktop_step(
                 let action = step["action"].as_str().unwrap_or_default();
 
                 if action == "wait" {
-                    let ms = step.get("ms").and_then(|v| v.as_u64()).unwrap_or(300).min(5000);
+                    let ms = step.get("ms").and_then(|v| v.as_u64()).unwrap_or(300).min(15000);
                     std::thread::sleep(std::time::Duration::from_millis(ms));
                     step_results.push(json!({ "index": idx, "action": "wait", "ms": ms, "status": "ok" }));
+                    continue;
+                }
+
+                if action == "click_text" {
+                    let q = step.get("text").and_then(|v| v.as_str()).filter(|x| !x.trim().is_empty())
+                        .or_else(|| step.get("near_text").and_then(|v| v.as_str()).filter(|x| !x.trim().is_empty()))
+                        .unwrap_or_default();
+                    let optional = step.get("optional").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let nth = step.get("nth").and_then(|v| v.as_u64()).unwrap_or(0).min(20) as usize;
+                    let find_args = json!({
+                        "app": step.get("app").and_then(|v| v.as_str()).or(app),
+                        "window_id": step.get("window_id").and_then(|v| v.as_str()).or(window_id),
+                        "root_ref": step.get("root_ref").cloned().unwrap_or(Value::Null),
+                        "text": q,
+                        "role": step.get("role").cloned().unwrap_or(Value::Null),
+                        "native_id": step.get("native_id").cloned().unwrap_or(Value::Null),
+                        "exact": step.get("exact").and_then(|v| v.as_bool()).unwrap_or(false),
+                        "limit": (nth + 5).min(50)
+                    });
+                    let found = exec_single_desktop_step("desktop_find", &find_args, adapter_ref, ctx)?;
+                    let matched_ref = found.get("matches").and_then(|v| v.as_array())
+                        .and_then(|arr| arr.get(nth))
+                        .and_then(|m| m.get("ref_id")).and_then(|v| v.as_str()).map(String::from);
+                    if let Some(ref_id) = matched_ref {
+                        let step_headed = step.get("headed").and_then(|v| v.as_bool()).unwrap_or(headed);
+                        let click_args = json!({
+                            "ref_id": ref_id,
+                            "headed": step_headed,
+                            "return_snapshot": false,
+                            "return_screenshot": false
+                        });
+                        let step_ctx = agent_desktop_core::context::CommandContext::default().with_headed(step_headed);
+                        let res = exec_single_desktop_step("desktop_click", &click_args, adapter_ref, &step_ctx)?;
+                        step_results.push(json!({ "index": idx, "action": "click_text", "text": q, "ref_id": ref_id, "status": "ok", "result": res }));
+                    } else if optional {
+                        step_results.push(json!({ "index": idx, "action": "click_text", "text": q, "status": "skipped", "matched": false }));
+                    } else {
+                        bail!("desktop_batch failed at step[{}] (click_text '{}'): no matching element found (completed {}/{} steps)", idx, q, idx, steps.len());
+                    }
                     continue;
                 }
 
@@ -1488,7 +1545,7 @@ fn exec_single_desktop_step(
                         "window_id": step.get("window_id").and_then(|v| v.as_str()).or(window_id),
                         "until_text": if action == "expect_text" { json!(expected) } else { Value::Null },
                         "until_gone": if action == "expect_gone" { json!(expected) } else { Value::Null },
-                        "timeout_ms": step.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(800).clamp(100, 10000),
+                        "timeout_ms": step.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(800).clamp(100, 15000),
                         "return_snapshot": false
                     });
                     let check = exec_single_desktop_step("desktop_wait_for", &wait_args, adapter_ref, ctx)?;
@@ -1516,7 +1573,9 @@ fn exec_single_desktop_step(
                 let mut step_args = step.clone();
                 if let Some(obj) = step_args.as_object_mut() {
                     if !obj.contains_key("app") {
-                        if let Some(a) = app {
+                        if let Some(t) = obj.get("target").and_then(|v| v.as_str()).map(String::from) {
+                            obj.insert("app".into(), json!(t));
+                        } else if let Some(a) = app {
                             obj.insert("app".into(), json!(a));
                         }
                     }
@@ -1533,7 +1592,7 @@ fn exec_single_desktop_step(
                 }
 
                 let sub_tool = match action {
-                    "focus_window" => "desktop_focus_window",
+                    "open_app" | "focus_window" => "desktop_focus_window",
                     "click" => "desktop_click",
                     "click_at" => "desktop_click_at",
                     "type" => "desktop_type",
