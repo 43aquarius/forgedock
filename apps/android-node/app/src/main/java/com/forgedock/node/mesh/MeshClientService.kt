@@ -23,6 +23,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.forgedock.node.EngineMode
 import com.forgedock.node.MainActivity
+import com.forgedock.node.R
 import com.forgedock.node.NodeConfig
 import com.forgedock.node.a11y.ForgeDockAccessibilityService
 import com.forgedock.node.exec.AndroidToolExecutor
@@ -57,6 +58,22 @@ import kotlin.random.Random
 
 class MeshClientService : Service() {
 
+    sealed class ConnState {
+        object Disconnected : ConnState()
+        object MissingConfig : ConnState()
+        data class Connecting(val hubUrl: String) : ConnState()
+        data class Connected(val nodeId: String) : ConnState()
+        data class Reconnecting(val waitSec: Long) : ConnState()
+
+        fun toLabel(context: Context): String = when (this) {
+            Disconnected -> context.getString(R.string.conn_disconnected)
+            MissingConfig -> context.getString(R.string.conn_error_empty)
+            is Connecting -> context.getString(R.string.conn_connecting, hubUrl)
+            is Connected -> context.getString(R.string.conn_connected, nodeId)
+            is Reconnecting -> context.getString(R.string.conn_reconnecting, waitSec)
+        }
+    }
+
     companion object {
         const val ACTION_START = "com.forgedock.node.START"
         const val ACTION_STOP = "com.forgedock.node.STOP"
@@ -73,6 +90,14 @@ class MeshClientService : Service() {
 
         private val _status = MutableStateFlow("Disconnected")
         val status: StateFlow<String> = _status
+
+        private val _connState = MutableStateFlow<ConnState>(ConnState.Disconnected)
+        val connState: StateFlow<ConnState> = _connState
+
+        private fun setConnState(state: ConnState, rawText: String) {
+            _connState.value = state
+            _status.value = rawText
+        }
 
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running
@@ -261,7 +286,13 @@ class MeshClientService : Service() {
             resetA11yManualDisabled()
         }
 
-        startForeground(NOTIF_ID, buildNotification(_status.value.ifBlank { "Connecting to Hub..." }))
+        startForeground(
+            NOTIF_ID,
+            buildNotification(
+                if (_connState.value is ConnState.Disconnected) getString(R.string.notif_connecting)
+                else _connState.value.toLabel(this)
+            )
+        )
 
         if (action != ACTION_START && !NodeConfig.shouldKeepConnected(applicationContext)) {
             appendLog("Keep-connected disabled; stopping idle service")
@@ -416,7 +447,7 @@ class MeshClientService : Service() {
                 try {
                     val cfg = NodeConfig.load(applicationContext)
                     if (cfg.hubUrl.isBlank() || cfg.token.isBlank()) {
-                        _status.value = "Error: Hub URL or Token empty"
+                        setConnState(ConnState.MissingConfig, "Error: Hub URL or Token empty")
                         appendLog("Missing Hub URL or Token")
                         _running.value = false
                         break
@@ -435,7 +466,7 @@ class MeshClientService : Service() {
 
                     val closedSignal = CompletableDeferred<Unit>()
                     activeClosedSignal = closedSignal
-                    _status.value = "Connecting to ${cfg.hubUrl}..."
+                    setConnState(ConnState.Connecting(cfg.hubUrl), "Connecting to ${cfg.hubUrl}...")
                     appendLog("Connecting as '${cfg.nodeId}' (${cfg.engineMode.name})...")
 
                     val req = Request.Builder().url(url).build()
@@ -443,8 +474,8 @@ class MeshClientService : Service() {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
                             backoffMs = 1_000L
                             lastInboundElapsedMs.set(SystemClock.elapsedRealtime())
-                            _status.value = "Connected (${cfg.nodeId})"
-                            updateNotification("Connected: ${cfg.nodeId}")
+                            setConnState(ConnState.Connected(cfg.nodeId), "Connected (${cfg.nodeId})")
+                            updateNotification(getString(R.string.notif_connected, cfg.nodeId))
                             appendLog("Connected to Hub!")
                         }
 
@@ -519,15 +550,16 @@ class MeshClientService : Service() {
 
                 if (!_running.value) break
                 val waitMs = backoffMs + Random.nextLong(0L, 600L)
-                _status.value = "Reconnecting in ${waitMs / 1000}s..."
-                updateNotification("Reconnecting...")
+                val waitSec = waitMs / 1000L
+                setConnState(ConnState.Reconnecting(waitSec), "Reconnecting in ${waitSec}s...")
+                updateNotification(getString(R.string.notif_reconnecting))
                 val retrySignal = CompletableDeferred<Unit>()
                 activeBackoffSignal = retrySignal
                 withTimeoutOrNull(waitMs) { retrySignal.await() }
                 activeBackoffSignal = null
                 backoffMs = (backoffMs * 2L).coerceAtMost(30_000L)
             }
-            _status.value = "Disconnected"
+            setConnState(ConnState.Disconnected, "Disconnected")
         }
     }
 
@@ -583,14 +615,14 @@ class MeshClientService : Service() {
         activeClosedSignal?.complete(Unit)
         activeClosedSignal = null
         lastInboundElapsedMs.set(0L)
-        _status.value = "Disconnected"
+        setConnState(ConnState.Disconnected, "Disconnected")
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(
-                NotificationChannel(CH_ID, "ForgeDock Mesh Service", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CH_ID, getString(R.string.notif_channel_name), NotificationManager.IMPORTANCE_LOW)
             )
         }
     }
@@ -607,7 +639,7 @@ class MeshClientService : Service() {
         )
         return NotificationCompat.Builder(this, CH_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("ForgeDock Android Node")
+            .setContentTitle(getString(R.string.notif_title))
             .setContentText(text)
             .setContentIntent(pi)
             .setOngoing(true)

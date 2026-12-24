@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useI18n } from '../i18n';
 import type {
   DockerContainer,
   NodeInfo,
@@ -13,30 +14,8 @@ interface TopologyViewProps {
   onNodesChange?: (nodes: NodeInfo[]) => void;
 }
 
-function formatUptime(sec: number): string {
-  const d = Math.floor(sec / 86400);
-  const h = Math.floor((sec % 86400) / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  return d > 0 ? `${d}d ${h}h ${m}m` : `${h}h ${m}m`;
-}
-
-function formatInvokeOutput(res: NodeInvokeResult): string {
-  if (!res.ok) return res.error || 'Unknown error';
-  const r = res.result;
-  if (typeof r === 'string') return r;
-  if (r && typeof r === 'object') {
-    const obj = r as Record<string, unknown>;
-    if (typeof obj.output === 'string') {
-      const code =
-        obj.exit_code !== undefined ? `exit_code=${obj.exit_code} status=${obj.status}\n` : '';
-      return `${code}${obj.output}`;
-    }
-    return JSON.stringify(r, null, 2);
-  }
-  return String(r ?? '');
-}
-
 export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => {
+  const { t } = useI18n();
   const [nodes, setNodes] = useState<NodeInfo[]>([]);
   const [fleetSysInfo, setFleetSysInfo] = useState<Record<string, SysInfo>>({});
   const [activeNode, setActiveNode] = useState<string>('local');
@@ -66,6 +45,29 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
   const [actionResults, setActionResults] = useState<NodeInvokeResult[]>([]);
 
   const [confirmKillPid, setConfirmKillPid] = useState<number | null>(null);
+
+  const formatUptime = (sec: number): string => {
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    return d > 0 ? t('uptimeDHM', { d, h, m }) : t('uptimeHM', { h, m });
+  };
+
+  const formatInvokeOutput = (res: NodeInvokeResult): string => {
+    if (!res.ok) return res.error || t('unknownError');
+    const r = res.result;
+    if (typeof r === 'string') return r;
+    if (r && typeof r === 'object') {
+      const obj = r as Record<string, unknown>;
+      if (typeof obj.output === 'string') {
+        const code =
+          obj.exit_code !== undefined ? `exit_code=${obj.exit_code} status=${obj.status}\n` : '';
+        return `${code}${obj.output}`;
+      }
+      return JSON.stringify(r, null, 2);
+    }
+    return String(r ?? '');
+  };
 
   const loadFleet = async () => {
     setLoading(true);
@@ -133,7 +135,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
     try {
       const res = await invokeNode(nodeId, 'pc_window_list', {});
       if (!res.ok) {
-        setWinError(res.error || 'Failed to list windows');
+        setWinError(res.error || t('failedListWindows'));
         setWindows([]);
       } else if (Array.isArray(res.result)) {
         setWindows(res.result as WindowEntry[]);
@@ -160,7 +162,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
     try {
       const res = await invokeNode(nodeId, 'ops_docker_ps', { all: true });
       if (!res.ok) {
-        setDockerError(res.error || 'Docker unavailable on this node');
+        setDockerError(res.error || t('dockerUnavailable'));
         setContainers([]);
       } else if (Array.isArray(res.result)) {
         setContainers(res.result as DockerContainer[]);
@@ -261,9 +263,9 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
     <div className="panel">
       <div className="panel-toolbar">
         <div className="toolbar-left">
-          <h3>Mesh Node Topology ({nodes.length} online)</h3>
-          <span className="badge">Active: {activeNode}</span>
-          <span className="badge">Checked: {checkedNodes.length}</span>
+          <h3>{t('meshTitle', { count: nodes.length })}</h3>
+          <span className="badge">{t('badgeActive', { id: activeNode })}</span>
+          <span className="badge">{t('badgeChecked', { count: checkedNodes.length })}</span>
         </div>
         <div className="toolbar-left">
           <button
@@ -271,7 +273,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
             onClick={() => setCheckedNodes(nodes.map((n) => n.id))}
             disabled={nodes.length === 0}
           >
-            Select All
+            {t('selectAll')}
           </button>
           <button
             className="btn"
@@ -280,13 +282,13 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
             }
             disabled={nodes.length <= 1}
           >
-            Remote Only
+            {t('remoteOnly')}
           </button>
           <button className="btn" onClick={() => setCheckedNodes([])}>
-            Clear
+            {t('clearBtn')}
           </button>
           <button className="btn btn-primary" onClick={loadFleet} disabled={loading}>
-            {loading ? 'Refreshing...' : 'Refresh Fleet'}
+            {loading ? t('refreshing') : t('refreshFleet')}
           </button>
         </div>
       </div>
@@ -310,12 +312,12 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                   checked={isChecked}
                   onChange={() => {}}
                   onClick={(e) => toggleChecked(n.id, e)}
-                  title="Include in multi-device broadcast"
+                  title={t('includeBroadcastTitle')}
                 />
                 <span className="status-dot online" />
                 <strong>{n.id}</strong>
-                <span className="badge">{n.id === 'local' ? 'HUB' : 'RUNNER'}</span>
-                {isActive && <span className="badge badge-active">INSPECTING</span>}
+                <span className="badge">{n.id === 'local' ? t('roleHub') : t('roleRunner')}</span>
+                {isActive && <span className="badge badge-active">{t('badgeInspecting')}</span>}
               </div>
 
               <div className="node-meta">
@@ -324,14 +326,14 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                   {info?.hostname ? ` · ${info.hostname}` : ''}
                 </span>
                 {info?.uptime_sec !== undefined && (
-                  <span>Uptime: {formatUptime(info.uptime_sec)}</span>
+                  <span>{t('uptimeLabel', { val: formatUptime(info.uptime_sec) })}</span>
                 )}
               </div>
 
               {info?.cpu && info?.memory ? (
                 <div className="mini-metrics">
                   <div className="mini-metric-row">
-                    <span>CPU {info.cpu.global_usage_pct.toFixed(0)}%</span>
+                    <span>{t('cpuShort', { val: info.cpu.global_usage_pct.toFixed(0) })}</span>
                     <div className="progress-bar mini-bar">
                       <div
                         className="progress-fill"
@@ -340,7 +342,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                     </div>
                   </div>
                   <div className="mini-metric-row">
-                    <span>RAM {info.memory.usage_pct.toFixed(0)}%</span>
+                    <span>{t('ramShort', { val: info.memory.usage_pct.toFixed(0) })}</span>
                     <div className="progress-bar mini-bar">
                       <div
                         className="progress-fill"
@@ -351,11 +353,11 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                 </div>
               ) : info?.error ? (
                 <div className="muted" style={{ marginTop: 6 }}>
-                  Telemetry error: {info.error.slice(0, 60)}
+                  {t('telemetryErrShort', { msg: info.error.slice(0, 60) })}
                 </div>
               ) : (
                 <div className="muted" style={{ marginTop: 6 }}>
-                  Collecting telemetry...
+                  {t('collectingTelemetry')}
                 </div>
               )}
             </div>
@@ -368,11 +370,11 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
           <div className="toolbar-left">
             {(
               [
-                ['telemetry', 'Telemetry & Processes'],
-                ['shell', 'Remote Shell & Broadcast'],
-                ['windows', 'Desktop Windows'],
-                ['docker', 'Docker Containers'],
-                ['actions', 'Quick Actions'],
+                ['telemetry', t('subTabTelemetry')],
+                ['shell', t('subTabShell')],
+                ['windows', t('subTabWindows')],
+                ['docker', t('subTabDocker')],
+                ['actions', t('subTabActions')],
               ] as Array<[SubTab, string]>
             ).map(([key, label]) => (
               <button
@@ -385,8 +387,11 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
             ))}
           </div>
           <span className="muted">
-            Inspecting: <strong>{activeNode}</strong>
-            {checkedNodes.length > 1 ? ` · Broadcast targets: ${checkedNodes.join(', ')}` : ''}
+            {t('inspectingLabel')}
+            <strong>{activeNode}</strong>
+            {checkedNodes.length > 1
+              ? t('broadcastTargetsLabel', { list: checkedNodes.join(', ') })
+              : ''}
           </span>
         </div>
 
@@ -397,7 +402,9 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
               <>
                 <div className="metric-grid">
                   <div className="metric-card">
-                    <div className="metric-label">CPU Usage ({activeSys.cpu.cores} cores)</div>
+                    <div className="metric-label">
+                      {t('cpuUsageLabel', { cores: activeSys.cpu.cores })}
+                    </div>
                     <div className="metric-value">
                       {activeSys.cpu.global_usage_pct.toFixed(1)}%
                     </div>
@@ -408,12 +415,12 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                       />
                     </div>
                     <div className="metric-sub">
-                      Load avg: {activeSys.cpu.load_avg.join(' / ')}
+                      {t('loadAvgLabel', { val: activeSys.cpu.load_avg.join(' / ') })}
                     </div>
                   </div>
 
                   <div className="metric-card">
-                    <div className="metric-label">Memory</div>
+                    <div className="metric-label">{t('memoryLabel')}</div>
                     <div className="metric-value">{activeSys.memory.usage_pct.toFixed(1)}%</div>
                     <div className="progress-bar">
                       <div
@@ -427,7 +434,9 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                   </div>
 
                   <div className="metric-card">
-                    <div className="metric-label">Host & Uptime ({activeNode})</div>
+                    <div className="metric-label">
+                      {t('hostUptimeLabel', { node: activeNode })}
+                    </div>
                     <div className="metric-value">{formatUptime(activeSys.uptime_sec)}</div>
                     <div className="metric-sub">
                       {activeSys.hostname} · {activeSys.os_name} {activeSys.os_version} (
@@ -438,7 +447,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
 
                 {activeSys.disks && activeSys.disks.length > 0 && (
                   <div>
-                    <h4>Disks</h4>
+                    <h4>{t('disksTitle')}</h4>
                     <div className="metric-grid">
                       {activeSys.disks.slice(0, 6).map((d, i) => (
                         <div key={i} className="metric-card">
@@ -446,8 +455,11 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                             {d.mount_point} ({d.fs})
                           </div>
                           <div className="metric-sub">
-                            Free {d.available_gb.toFixed(1)} GB / {d.total_gb.toFixed(1)} GB (
-                            {d.usage_pct.toFixed(0)}%)
+                            {t('diskFreeSub', {
+                              avail: d.available_gb.toFixed(1),
+                              total: d.total_gb.toFixed(1),
+                              pct: d.usage_pct.toFixed(0),
+                            })}
                           </div>
                           <div className="progress-bar" style={{ marginTop: 6 }}>
                             <div
@@ -463,15 +475,15 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
 
                 {activeSys.top_processes && activeSys.top_processes.length > 0 && (
                   <div className="proc-table-wrap">
-                    <h4>Top Processes on {activeNode}</h4>
+                    <h4>{t('topProcessesTitle', { node: activeNode })}</h4>
                     <table className="data-table">
                       <thead>
                         <tr>
-                          <th>PID</th>
-                          <th>Name</th>
-                          <th>CPU %</th>
-                          <th>Memory (MB)</th>
-                          <th>Action</th>
+                          <th>{t('thPid')}</th>
+                          <th>{t('thName')}</th>
+                          <th>{t('thCpu')}</th>
+                          <th>{t('thMem')}</th>
+                          <th>{t('thAction')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -488,13 +500,13 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                                     className="btn-xs btn-danger"
                                     onClick={() => handleKillProcess(p.pid)}
                                   >
-                                    Confirm Kill
+                                    {t('confirmKill')}
                                   </button>
                                   <button
                                     className="btn-xs"
                                     onClick={() => setConfirmKillPid(null)}
                                   >
-                                    Cancel
+                                    {t('cancelBtn')}
                                   </button>
                                 </span>
                               ) : (
@@ -502,7 +514,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                                   className="btn-xs btn-danger"
                                   onClick={() => setConfirmKillPid(p.pid)}
                                 >
-                                  Kill
+                                  {t('killBtn')}
                                 </button>
                               )}
                             </td>
@@ -514,7 +526,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                 )}
               </>
             ) : (
-              <div className="empty-box">Loading telemetry for {activeNode}...</div>
+              <div className="empty-box">{t('loadingTelemetry', { node: activeNode })}</div>
             )}
           </div>
         )}
@@ -524,7 +536,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
             <div className="action-row">
               <input
                 className="text-input"
-                placeholder="Enter command (e.g. hostname, whoami, git status -sb)..."
+                placeholder={t('shellPlaceholder')}
                 value={shellCmd}
                 onChange={(e) => setShellCmd(e.target.value)}
                 onKeyDown={(e) => {
@@ -536,14 +548,14 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                 disabled={shellRunning || !shellCmd.trim()}
                 onClick={() => handleRunShell(false)}
               >
-                Run on {activeNode}
+                {t('runOnNode', { node: activeNode })}
               </button>
               <button
                 className="btn btn-success"
                 disabled={shellRunning || !shellCmd.trim() || checkedNodes.length === 0}
                 onClick={() => handleRunShell(true)}
               >
-                Broadcast ({checkedNodes.length})
+                {t('broadcastCount', { count: checkedNodes.length })}
               </button>
             </div>
 
@@ -557,7 +569,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                     <div className="node-card-header">
                       <span className={`status-dot ${r.ok ? 'online' : 'offline'}`} />
                       <strong>{r.node}</strong>
-                      <span className="badge">{r.ok ? 'OK' : 'ERROR'}</span>
+                      <span className="badge">{r.ok ? t('statusOk') : t('statusError')}</span>
                       <span className="muted">{r.duration_ms}ms</span>
                     </div>
                     <pre className="cmd-output">{formatInvokeOutput(r)}</pre>
@@ -573,24 +585,24 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
             <div className="action-row">
               <input
                 className="text-input"
-                placeholder={`Filter open windows on ${activeNode}...`}
+                placeholder={t('winFilterPlaceholder')}
                 value={winFilter}
                 onChange={(e) => setWinFilter(e.target.value)}
               />
               <button className="btn" onClick={() => loadWindows(activeNode)} disabled={winLoading}>
-                {winLoading ? 'Loading...' : 'Refresh Windows'}
+                {winLoading ? t('loading') : t('refreshWindows')}
               </button>
             </div>
             {winError && <div className="alert-error">{winError}</div>}
             {filteredWindows.length === 0 ? (
-              <div className="empty-box">No matching windows on {activeNode}.</div>
+              <div className="empty-box">{t('noMatchingWindows', { node: activeNode })}</div>
             ) : (
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>PID</th>
-                    <th>Process</th>
-                    <th>Window Title</th>
+                    <th>{t('thPid')}</th>
+                    <th>{t('thProcess')}</th>
+                    <th>{t('thWindowTitle')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -610,27 +622,27 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
         {subTab === 'docker' && (
           <div className="telemetry-section">
             <div className="panel-toolbar">
-              <h4>Docker Containers on {activeNode}</h4>
+              <h4>{t('dockerTitle', { node: activeNode })}</h4>
               <button
                 className="btn"
                 onClick={() => loadDocker(activeNode)}
                 disabled={dockerLoading}
               >
-                {dockerLoading ? 'Loading...' : 'Refresh Docker'}
+                {dockerLoading ? t('loading') : t('refreshDocker')}
               </button>
             </div>
             {dockerError && <div className="alert-error">{dockerError}</div>}
             {containers.length === 0 && !dockerError ? (
-              <div className="empty-box">No Docker containers found on {activeNode}.</div>
+              <div className="empty-box">{t('noDockerContainers', { node: activeNode })}</div>
             ) : containers.length > 0 ? (
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Name</th>
-                    <th>Image</th>
-                    <th>State</th>
-                    <th>Status</th>
-                    <th>Actions</th>
+                    <th>{t('thName')}</th>
+                    <th>{t('thImage')}</th>
+                    <th>{t('thState')}</th>
+                    <th>{t('thStatus')}</th>
+                    <th>{t('thActions')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -649,22 +661,22 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                             className="btn-xs btn-success"
                             onClick={() => handleDockerAction(cid, 'start')}
                           >
-                            Start
+                            {t('dockerStart')}
                           </button>
                           <button
                             className="btn-xs btn-primary"
                             onClick={() => handleDockerAction(cid, 'restart')}
                           >
-                            Restart
+                            {t('dockerRestart')}
                           </button>
                           <button
                             className="btn-xs btn-danger"
                             onClick={() => handleDockerAction(cid, 'stop')}
                           >
-                            Stop
+                            {t('dockerStop')}
                           </button>
                           <button className="btn-xs" onClick={() => handleDockerLogs(cid)}>
-                            Logs
+                            {t('dockerLogs')}
                           </button>
                         </td>
                       </tr>
@@ -677,9 +689,9 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
             {dockerLogs && (
               <div className="result-card">
                 <div className="panel-toolbar">
-                  <strong>Logs: {dockerLogs.name}</strong>
+                  <strong>{t('logsTitle', { name: dockerLogs.name })}</strong>
                   <button className="btn-xs" onClick={() => setDockerLogs(null)}>
-                    Close
+                    {t('closeBtn')}
                   </button>
                 </div>
                 <pre className="cmd-output">{dockerLogs.text}</pre>
@@ -692,17 +704,17 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
           <div className="telemetry-section">
             <div className="policy-grid">
               <div className="policy-card">
-                <h4>Desktop Notification (pc_notify)</h4>
+                <h4>{t('cardNotifyTitle')}</h4>
                 <div className="stack-form">
                   <input
                     className="text-input"
-                    placeholder="Title"
+                    placeholder={t('notifyTitlePlaceholder')}
                     value={notifyTitle}
                     onChange={(e) => setNotifyTitle(e.target.value)}
                   />
                   <input
                     className="text-input"
-                    placeholder="Message..."
+                    placeholder={t('notifyMsgPlaceholder')}
                     value={notifyMsg}
                     onChange={(e) => setNotifyMsg(e.target.value)}
                   />
@@ -717,7 +729,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                         })
                       }
                     >
-                      Send to {activeNode}
+                      {t('sendToNode', { node: activeNode })}
                     </button>
                     <button
                       className="btn btn-success"
@@ -729,18 +741,18 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                         })
                       }
                     >
-                      Broadcast ({checkedNodes.length})
+                      {t('broadcastCount', { count: checkedNodes.length })}
                     </button>
                   </div>
                 </div>
               </div>
 
               <div className="policy-card">
-                <h4>Open URL / File / App (pc_open)</h4>
+                <h4>{t('cardOpenTitle')}</h4>
                 <div className="stack-form">
                   <input
                     className="text-input"
-                    placeholder="https://... or path/app"
+                    placeholder={t('openTargetPlaceholder')}
                     value={openTarget}
                     onChange={(e) => setOpenTarget(e.target.value)}
                   />
@@ -750,25 +762,25 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                       disabled={actionRunning || !openTarget.trim()}
                       onClick={() => runQuickAction(false, 'pc_open', { target: openTarget })}
                     >
-                      Open on {activeNode}
+                      {t('openOnNode', { node: activeNode })}
                     </button>
                     <button
                       className="btn btn-success"
                       disabled={actionRunning || !openTarget.trim() || checkedNodes.length === 0}
                       onClick={() => runQuickAction(true, 'pc_open', { target: openTarget })}
                     >
-                      Broadcast ({checkedNodes.length})
+                      {t('broadcastCount', { count: checkedNodes.length })}
                     </button>
                   </div>
                 </div>
               </div>
 
               <div className="policy-card">
-                <h4>Clipboard Sync (pc_clipboard)</h4>
+                <h4>{t('cardClipTitle')}</h4>
                 <div className="stack-form">
                   <input
                     className="text-input"
-                    placeholder="Text to write to clipboard..."
+                    placeholder={t('clipPlaceholder')}
                     value={clipText}
                     onChange={(e) => setClipText(e.target.value)}
                   />
@@ -778,7 +790,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                       disabled={actionRunning}
                       onClick={() => runQuickAction(false, 'pc_clipboard', { action: 'read' })}
                     >
-                      Read {activeNode}
+                      {t('readNode', { node: activeNode })}
                     </button>
                     <button
                       className="btn btn-primary"
@@ -787,7 +799,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                         runQuickAction(false, 'pc_clipboard', { action: 'write', text: clipText })
                       }
                     >
-                      Write {activeNode}
+                      {t('writeNode', { node: activeNode })}
                     </button>
                     <button
                       className="btn btn-success"
@@ -796,7 +808,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                         runQuickAction(true, 'pc_clipboard', { action: 'write', text: clipText })
                       }
                     >
-                      Sync to {checkedNodes.length}
+                      {t('syncToCount', { count: checkedNodes.length })}
                     </button>
                   </div>
                 </div>
@@ -813,7 +825,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                     <div className="node-card-header">
                       <span className={`status-dot ${r.ok ? 'online' : 'offline'}`} />
                       <strong>{r.node}</strong>
-                      <span className="badge">{r.ok ? 'OK' : 'ERROR'}</span>
+                      <span className="badge">{r.ok ? t('statusOk') : t('statusError')}</span>
                       <span className="muted">{r.duration_ms}ms</span>
                     </div>
                     <pre className="cmd-output">{formatInvokeOutput(r)}</pre>

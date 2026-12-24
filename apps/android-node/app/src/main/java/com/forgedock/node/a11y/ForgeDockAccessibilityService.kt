@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -32,7 +33,8 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         val className: String,
         val nativeId: String = "",
         val childCount: Int = 0,
-        val path: List<Int> = emptyList()
+        val path: List<Int> = emptyList(),
+        val displayId: Int = 0
     )
 
     data class ResolvedTextTarget(
@@ -41,7 +43,8 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         val centerNormX: Int,
         val centerNormY: Int,
         val label: String,
-        val rowText: String
+        val rowText: String,
+        val displayId: Int = 0
     )
 
     data class HitTestInfo(
@@ -117,6 +120,31 @@ class ForgeDockAccessibilityService : AccessibilityService() {
             MeshClientService.onA11yDisconnected()
         }
         super.onDestroy()
+    }
+
+    fun rootForDisplay(displayId: Int = 0): AccessibilityNodeInfo? {
+        if (displayId <= 0) return rootInActiveWindow
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val displayWindows = runCatching { windowsOnAllDisplays.get(displayId) }.getOrNull()
+        if (displayWindows.isNullOrEmpty()) return null
+        val appWindows = displayWindows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { it.layer }
+        for (w in appWindows) {
+            if (w.isActive) {
+                w.root?.let { return it }
+            }
+        }
+        for (w in appWindows) {
+            w.root?.let { return it }
+        }
+        val otherWindows = displayWindows
+            .filter { it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            .sortedByDescending { it.layer }
+        for (w in otherWindows) {
+            w.root?.let { return it }
+        }
+        return null
     }
 
     private fun sanitizeTextForHash(raw: String, cls: String, isFocusedEditable: Boolean): String {
@@ -202,15 +230,17 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         compact: Boolean = true,
         rootRef: String? = null,
         previousFrame: String? = null,
-        visibleOnly: Boolean = true
+        visibleOnly: Boolean = true,
+        displayId: Int = 0
     ): JSONObject {
-        val activeRoot = rootInActiveWindow
         val cachedRoot = if (!rootRef.isNullOrBlank()) {
             refCache[rootRef]
                 ?: throw IllegalArgumentException("Unknown or stale root_ref: $rootRef")
         } else {
             null
         }
+        val effectiveDisplayId = cachedRoot?.displayId ?: displayId
+        val activeRoot = rootForDisplay(effectiveDisplayId)
         val (startNode, startPath) = if (cachedRoot != null) {
             resolveCachedNodeWithPath(activeRoot, cachedRoot)
                 ?: throw IllegalArgumentException("Could not locate root_ref in active window: $rootRef")
@@ -278,7 +308,7 @@ class ForgeDockAccessibilityService : AccessibilityService() {
 
             val idx = counter.incrementAndGet()
             val refId = "@$snapId:e$idx"
-            refCache[refId] = CachedRef(rect, text.ifEmpty { desc }, cls, viewId, childCount, path)
+            refCache[refId] = CachedRef(rect, text.ifEmpty { desc }, cls, viewId, childCount, path, effectiveDisplayId)
 
             val nx = ((rect.centerX().toFloat() / screenW.coerceAtLeast(1)) * 1000f).toInt().coerceIn(0, 1000)
             val ny = ((rect.centerY().toFloat() / screenH.coerceAtLeast(1)) * 1000f).toInt().coerceIn(0, 1000)
@@ -315,6 +345,7 @@ class ForgeDockAccessibilityService : AccessibilityService() {
             return JSONObject().apply {
                 put("snapshot_id", snapId)
                 put("package", activeRoot?.packageName?.toString() ?: "unknown")
+                put("display_id", effectiveDisplayId)
                 put("tree_status", status)
                 put("element_count", count)
                 put("frame_hash", frameHash)
@@ -325,6 +356,7 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         return JSONObject().apply {
             put("snapshot_id", snapId)
             put("package", activeRoot?.packageName?.toString() ?: "unknown")
+            put("display_id", effectiveDisplayId)
             put("tree_status", status)
             put("element_count", count)
             put("frame_hash", frameHash)
@@ -491,7 +523,8 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         anchor: FlatNode,
         rowNodes: List<FlatNode>,
         snapId: String,
-        idxCounter: AtomicInteger
+        idxCounter: AtomicInteger,
+        displayId: Int = 0
     ): JSONArray {
         val candidates = rowNodes
             .filter { isRowActionCandidate(it, anchor) }
@@ -511,7 +544,7 @@ class ForgeDockAccessibilityService : AccessibilityService() {
             val key = "${lbl}|${cand.cx / 24}|${cand.cy / 24}"
             if (!dedup.add(key)) continue
             val aRef = "@$snapId:a${idxCounter.incrementAndGet()}"
-            refCache[aRef] = CachedRef(cand.rect, lbl, cand.cls, cand.viewId, cand.childCount, cand.path)
+            refCache[aRef] = CachedRef(cand.rect, lbl, cand.cls, cand.viewId, cand.childCount, cand.path, displayId)
             arr.put(JSONObject().apply {
                 put("ref_id", aRef)
                 put("role", cand.cls)
@@ -538,15 +571,17 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         countOnly: Boolean = false,
         visibleOnly: Boolean = true,
         includeContext: Boolean = true,
-        nearText: String? = null
+        nearText: String? = null,
+        displayId: Int = 0
     ): JSONObject {
-        val activeRoot = rootInActiveWindow
         val cachedRoot = if (!rootRef.isNullOrBlank()) {
             refCache[rootRef]
                 ?: throw IllegalArgumentException("Unknown or stale root_ref: $rootRef")
         } else {
             null
         }
+        val effectiveDisplayId = cachedRoot?.displayId ?: displayId
+        val activeRoot = rootForDisplay(effectiveDisplayId)
         val (startNode, startPath) = if (cachedRoot != null) {
             resolveCachedNodeWithPath(activeRoot, cachedRoot)
                 ?: throw IllegalArgumentException("Could not locate root_ref in active window: $rootRef")
@@ -628,7 +663,7 @@ class ForgeDockAccessibilityService : AccessibilityService() {
                 val idx = idxCounter.incrementAndGet()
                 val refId = "@$snapId:e$idx"
                 val lbl = m.text.ifEmpty { m.desc }
-                refCache[refId] = CachedRef(m.rect, lbl, m.cls, m.viewId, m.childCount, m.path)
+                refCache[refId] = CachedRef(m.rect, lbl, m.cls, m.viewId, m.childCount, m.path, effectiveDisplayId)
 
                 val item = JSONObject().apply {
                     put("ref_id", refId)
@@ -653,12 +688,12 @@ class ForgeDockAccessibilityService : AccessibilityService() {
                         val pVid = parentNode.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
                         val pTxt = parentNode.text?.toString()?.trim().orEmpty()
                             .ifEmpty { parentNode.contentDescription?.toString()?.trim().orEmpty() }
-                        refCache[pRef] = CachedRef(pr, pTxt, pCls, pVid, parentNode.childCount, parentPath)
+                        refCache[pRef] = CachedRef(pr, pTxt, pCls, pVid, parentNode.childCount, parentPath, effectiveDisplayId)
                         item.put("parent_ref", pRef)
                     }
                     val rowText = buildRowText(rowNodes)
                     if (rowText.isNotEmpty()) item.put("row_text", rowText)
-                    val nearby = buildNearbyActions(m, rowNodes, snapId, idxCounter)
+                    val nearby = buildNearbyActions(m, rowNodes, snapId, idxCounter, effectiveDisplayId)
                     if (nearby.length() > 0) item.put("nearby_actions", nearby)
                     if (anchor != null) {
                         val aTxt = anchor.text.ifEmpty { anchor.desc }
@@ -672,6 +707,7 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         return JSONObject().apply {
             put("snapshot_id", snapId)
             put("package", activeRoot?.packageName?.toString() ?: "unknown")
+            put("display_id", effectiveDisplayId)
             put("coord_space", "0..1000")
             put("total_matches", totalMatches)
             put("count", if (countOnly) totalMatches else matches.length())
@@ -691,7 +727,8 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         exact: Boolean = false,
         rootRef: String? = null,
         nth: Int = 0,
-        visibleOnly: Boolean = true
+        visibleOnly: Boolean = true,
+        displayId: Int = 0
     ): ResolvedTextTarget? {
         val limit = (nth + 8).coerceIn(8, 50)
         val res = findElements(
@@ -707,7 +744,8 @@ class ForgeDockAccessibilityService : AccessibilityService() {
             countOnly = false,
             visibleOnly = visibleOnly,
             includeContext = true,
-            nearText = nearText
+            nearText = nearText,
+            displayId = displayId
         )
         val arr = res.optJSONArray("matches") ?: return null
         if (arr.length() == 0) return null
@@ -745,22 +783,24 @@ class ForgeDockAccessibilityService : AccessibilityService() {
             centerNormX = cx,
             centerNormY = cy,
             label = lbl,
-            rowText = rowText
+            rowText = rowText,
+            displayId = cached.displayId
         )
     }
 
     fun getCachedRef(refId: String): CachedRef? = refCache[refId]
 
-    fun computeStableFrameHash(screenW: Int, screenH: Int): String {
-        return inspectPageSensitivity(screenW, screenH, null).frameHash
+    fun computeStableFrameHash(screenW: Int, screenH: Int, displayId: Int = 0): String {
+        return inspectPageSensitivity(screenW, screenH, null, displayId).frameHash
     }
 
     fun inspectPageSensitivity(
         screenW: Int,
         screenH: Int,
-        pageRegex: Regex?
+        pageRegex: Regex?,
+        displayId: Int = 0
     ): PageSensitivity {
-        val activeRoot = rootInActiveWindow
+        val activeRoot = rootForDisplay(displayId)
         val pkg = activeRoot?.packageName?.toString() ?: "unknown"
         if (activeRoot == null) {
             return PageSensitivity("empty", pkg, null, false)
@@ -823,8 +863,8 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         return PageSensitivity(hash, pkg, matchedRule, hasFocusedPassword)
     }
 
-    fun hitTestNode(px: Float, py: Float, screenW: Int, screenH: Int): HitTestInfo? {
-        val activeRoot = rootInActiveWindow ?: return null
+    fun hitTestNode(px: Float, py: Float, screenW: Int, screenH: Int, displayId: Int = 0): HitTestInfo? {
+        val activeRoot = rootForDisplay(displayId) ?: return null
         val allNodes = collectVisibleFlatNodes(activeRoot, emptyList(), screenW, screenH, visibleOnly = true)
         if (allNodes.isEmpty()) return null
         val ix = px.toInt()
@@ -853,7 +893,7 @@ class ForgeDockAccessibilityService : AccessibilityService() {
 
     fun inspectRef(refId: String, screenW: Int, screenH: Int): HitTestInfo? {
         val cached = refCache[refId] ?: return null
-        val activeRoot = rootInActiveWindow ?: return null
+        val activeRoot = rootForDisplay(cached.displayId) ?: return null
         val resolved = resolveCachedNodeWithPath(activeRoot, cached, requireEditable = false)
         val node = resolved?.first
         val rect = Rect()
@@ -870,7 +910,7 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         val editable = node?.isEditable ?: false
         val isPassword = node?.isPassword ?: false
         val inWebView = isWebViewNode(node)
-        val hit = hitTestNode(rect.centerX().toFloat(), rect.centerY().toFloat(), screenW, screenH)
+        val hit = hitTestNode(rect.centerX().toFloat(), rect.centerY().toFloat(), screenW, screenH, cached.displayId)
         val rowText = hit?.rowText.orEmpty()
         return HitTestInfo(
             bounds = rect,
@@ -888,15 +928,15 @@ class ForgeDockAccessibilityService : AccessibilityService() {
 
     fun performActionClickRef(refId: String): Boolean {
         val cached = refCache[refId] ?: return false
-        val activeRoot = rootInActiveWindow ?: return false
+        val activeRoot = rootForDisplay(cached.displayId) ?: return false
         val node = resolveCachedNodeWithPath(activeRoot, cached, requireEditable = false)?.first ?: return false
         if (isWebViewNode(node)) return false
         if (!node.isClickable) return false
         return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
-    fun isFocusedNodePassword(): Boolean {
-        val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+    fun isFocusedNodePassword(displayId: Int = 0): Boolean {
+        val focused = rootForDisplay(displayId)?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
         return focused.isPassword
     }
 
@@ -922,17 +962,18 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         return dispatchGestureBlocking(gesture)
     }
 
-    fun setTextOnFocusedOrRef(refId: String?, text: String): Boolean {
+    fun setTextOnFocusedOrRef(refId: String?, text: String, displayId: Int = 0): Boolean {
         val target = if (!refId.isNullOrBlank()) {
             val cached = refCache[refId]
             if (cached != null) {
-                resolveCachedNodeWithPath(rootInActiveWindow, cached, requireEditable = true)?.first
-                    ?: resolveCachedNodeWithPath(rootInActiveWindow, cached, requireEditable = false)?.first
+                val root = rootForDisplay(cached.displayId)
+                resolveCachedNodeWithPath(root, cached, requireEditable = true)?.first
+                    ?: resolveCachedNodeWithPath(root, cached, requireEditable = false)?.first
             } else {
                 null
             }
         } else {
-            rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            rootForDisplay(displayId)?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         } ?: return false
 
         val args = Bundle().apply {

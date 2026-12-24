@@ -2,13 +2,16 @@ import React, { useEffect, useState } from 'react';
 import { ApprovalPolicyView } from './components/ApprovalPolicyView';
 import { DiffViewer } from './components/DiffViewer';
 import { TopologyView } from './components/TopologyView';
+import { useI18n } from './i18n';
 import type { ConsoleEvent, JobInfo, NodeInfo, PendingApproval } from './types';
 
 type Tab = 'stream' | 'topology' | 'diff' | 'approvals';
 
 export const App: React.FC = () => {
+  const { t, toggleLang } = useI18n();
   const [tab, setTab] = useState<Tab>('topology');
   const [connected, setConnected] = useState(false);
+  const [hubVersion, setHubVersion] = useState<string>('0.1.27');
   const [events, setEvents] = useState<ConsoleEvent[]>([]);
   const [filter, setFilter] = useState<string>('all');
   const [nodeFilter, setNodeFilter] = useState<string>('all');
@@ -50,6 +53,7 @@ export const App: React.FC = () => {
   const refreshHealth = async () => {
     try {
       const res = await fetch('/health').then((r) => r.json());
+      if (typeof res?.version === 'string' && res.version.trim()) setHubVersion(res.version.trim());
       if (typeof res?.token_isolation === 'boolean') setTokenIsolation(res.token_isolation);
       if (typeof res?.node_isolated === 'boolean') setNodeIsolated(res.node_isolated);
       if (typeof res?.emergency_stopped === 'boolean') setEmergencyStopped(res.emergency_stopped);
@@ -110,7 +114,7 @@ export const App: React.FC = () => {
     await refreshJobs();
   };
 
-  const handleEmergencyStop = async (reason = 'Console emergency stop') => {
+  const handleEmergencyStop = async (reason = t('estopReasonBtn')) => {
     const res = await fetch('/api/emergency-stop', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -138,7 +142,7 @@ export const App: React.FC = () => {
       if (now - lastEsc < 600) {
         lastEsc = 0;
         if (!emergencyStopped) {
-          void handleEmergencyStop('Double-Esc shortcut triggered');
+          void handleEmergencyStop(t('estopReasonShortcut'));
         }
       } else {
         lastEsc = now;
@@ -146,7 +150,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [emergencyStopped]);
+  }, [emergencyStopped, t]);
 
   const filteredEvents = events.filter((ev) => {
     if (nodeFilter !== 'all' && ev.node_id && ev.node_id !== nodeFilter) {
@@ -161,13 +165,20 @@ export const App: React.FC = () => {
 
   const runningJobs = jobs.filter((j) => j.status === 'running');
 
+  const filterLabels: Record<'all' | 'tools' | 'approvals' | 'jobs', string> = {
+    all: t('filterAll'),
+    tools: t('filterTools'),
+    approvals: t('filterApprovals'),
+    jobs: t('filterJobs'),
+  };
+
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
           <span className="brand-dot" />
           <strong>ForgeDock</strong>
-          <span className="brand-sub">Runtime Console v0.1.18</span>
+          <span className="brand-sub">{t('brandSub', { version: hubVersion })}</span>
         </div>
 
         <nav className="nav-tabs">
@@ -175,84 +186,87 @@ export const App: React.FC = () => {
             className={`nav-tab ${tab === 'topology' ? 'active' : ''}`}
             onClick={() => setTab('topology')}
           >
-            Node Topology & Ops ({nodes.length || 1})
+            {t('tabTopology', { count: nodes.length || 1 })}
           </button>
           <button
             className={`nav-tab ${tab === 'stream' ? 'active' : ''}`}
             onClick={() => setTab('stream')}
           >
-            Live Stream ({events.length})
+            {t('tabStream', { count: events.length })}
           </button>
           <button
             className={`nav-tab ${tab === 'diff' ? 'active' : ''}`}
             onClick={() => setTab('diff')}
           >
-            Git Diff Workbench
+            {t('tabDiff')}
           </button>
           <button
             className={`nav-tab ${tab === 'approvals' ? 'active' : ''}`}
             onClick={() => setTab('approvals')}
           >
-            Approvals & Policy
+            {t('tabApprovals')}
             {pending.length > 0 && <span className="pill-alert">{pending.length}</span>}
           </button>
         </nav>
 
         <div className="conn-status">
+          <button
+            className="btn-lang"
+            onClick={toggleLang}
+            title={t('langSwitchTitle')}
+          >
+            {t('langSwitchLabel')}
+          </button>
           {emergencyStopped ? (
             <button
               className="estop-btn resumed"
               onClick={handleResumeHub}
-              title="Resume mutating tool execution"
+              title={t('resumeHubTitle')}
             >
-              RESUME HUB
+              {t('resumeHubBtn')}
             </button>
           ) : (
             <button
               className="estop-btn"
-              onClick={() => handleEmergencyStop('Console emergency stop button')}
-              title="Emergency Stop: kill all running jobs, reject pending L2 approvals, and block all mutations (Shortcut: Esc Esc)"
+              onClick={() => handleEmergencyStop(t('estopReasonBtn'))}
+              title={t('estopBtnTitle')}
             >
-              E-STOP (Esc×2)
+              {t('estopBtn')}
             </button>
           )}
           {tokenIsolation !== null && (
             <span
               className={`auth-badge ${nodeIsolated ? 'isolated' : 'legacy'}`}
-              title={
-                nodeIsolated
-                  ? 'Role-scoped tokens active: remote nodes cannot access /mcp or /api/*'
-                  : 'Single-token mode: remote nodes share the Hub token. Use --node-token or --auto-split-tokens to isolate.'
-              }
+              title={nodeIsolated ? t('tokenIsolatedTitle') : t('tokenSingleTitle')}
             >
-              {nodeIsolated ? 'Token Isolation: ON' : 'Single-Token'}
+              {nodeIsolated ? t('tokenIsolated') : t('tokenSingle')}
             </span>
           )}
           <span className={`status-dot ${connected ? 'online' : 'offline'}`} />
-          <span>{connected ? 'Live (SSE)' : 'Reconnecting...'}</span>
+          <span>{connected ? t('sseLive') : t('sseReconnecting')}</span>
         </div>
       </header>
 
       {emergencyStopped && (
         <div className="estop-banner">
           <span>
-            <strong>EMERGENCY STOP ACTIVE</strong> — All mutating (L1/L2) tool calls are blocked.
-            {emergencyReason ? ` Reason: ${emergencyReason}` : ''}
+            <strong>{t('estopBannerTitle')}</strong> — {t('estopBannerBody')}
+            {emergencyReason ? ` ${t('estopBannerReason', { reason: emergencyReason })}` : ''}
           </span>
           <button className="btn-xs estop-resume-btn" onClick={handleResumeHub}>
-            Resume Operations
+            {t('resumeOpsBtn')}
           </button>
         </div>
       )}
 
       {runningJobs.length > 0 && (
         <div className="jobs-banner">
-          <span>Active Background Jobs:</span>
+          <span>{t('activeBgJobs')}</span>
           {runningJobs.map((j) => (
             <span key={j.job_id} className="job-chip">
               <code>{j.job_id}</code> {j.command.slice(0, 40)}
               <button className="btn-xs btn-danger" onClick={() => handleKillJob(j.job_id)}>
-                Kill
+                {t('killBtn')}
               </button>
             </span>
           ))}
@@ -270,7 +284,7 @@ export const App: React.FC = () => {
                     className={`btn ${filter === f ? 'btn-primary' : ''}`}
                     onClick={() => setFilter(f)}
                   >
-                    {f.toUpperCase()}
+                    {filterLabels[f]}
                   </button>
                 ))}
                 <select
@@ -278,23 +292,21 @@ export const App: React.FC = () => {
                   value={nodeFilter}
                   onChange={(e) => setNodeFilter(e.target.value)}
                 >
-                  <option value="all">All Nodes</option>
+                  <option value="all">{t('allNodes')}</option>
                   {nodes.map((n) => (
                     <option key={n.id} value={n.id}>
-                      Node: {n.id}
+                      {t('nodePrefix', { id: n.id })}
                     </option>
                   ))}
                 </select>
               </div>
               <button className="btn" onClick={() => setEvents([])}>
-                Clear
+                {t('clearBtn')}
               </button>
             </div>
 
             {filteredEvents.length === 0 ? (
-              <div className="empty-box">
-                Waiting for MCP tool calls, job logs, or approval requests...
-              </div>
+              <div className="empty-box">{t('streamEmpty')}</div>
             ) : (
               <div className="event-feed">
                 {filteredEvents.map((ev, idx) => (
@@ -323,19 +335,19 @@ export const App: React.FC = () => {
                             className="btn btn-success"
                             onClick={() => handleDecide(ev.approval_id!, 'approved_once')}
                           >
-                            批准一次
+                            {t('approveOnce')}
                           </button>
                           <button
                             className="btn btn-primary"
                             onClick={() => handleDecide(ev.approval_id!, 'approved_session')}
                           >
-                            本会话放行
+                            {t('approveSession')}
                           </button>
                           <button
                             className="btn btn-danger"
                             onClick={() => handleDecide(ev.approval_id!, 'rejected')}
                           >
-                            拒绝
+                            {t('reject')}
                           </button>
                         </div>
                       </div>

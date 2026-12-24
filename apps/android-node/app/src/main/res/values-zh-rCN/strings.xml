@@ -1,0 +1,95 @@
+<resources>
+    <string name="app_name">ForgeDock 节点</string>
+    <string name="a11y_description">ForgeDock Android 节点的可选无障碍引擎。如仅使用 Shizuku 隐身模式，可保持关闭。</string>
+
+    <!-- Header -->
+    <string name="title_main">ForgeDock Android 节点</string>
+    <string name="subtitle_main">双引擎组网节点（Shizuku 隐身 + 按需无障碍）</string>
+    <string name="btn_switch_lang">EN</string>
+
+    <!-- Status Card -->
+    <string name="status_conn_default">状态：未连接</string>
+    <string name="status_conn_fmt">状态：%1$s</string>
+    <string name="status_shizuku_default">Shizuku（隐身硬件输入）：检测中...</string>
+    <string name="status_shizuku_fmt">Shizuku（隐身硬件输入）：%1$s</string>
+    <string name="status_a11y_default">无障碍服务：未开启</string>
+    <string name="status_a11y_fmt">无障碍服务：%1$s</string>
+    <string name="a11y_state_on">已开启（控件树 + 手势就绪）</string>
+    <string name="a11y_state_off">已关闭（隐身安全）</string>
+
+    <!-- Shizuku status -->
+    <string name="shizuku_not_running">未运行（请先通过无线调试启动 Shizuku）</string>
+    <string name="shizuku_need_auth">运行中（请点击“授权 Shizuku”）</string>
+    <string name="shizuku_active_bound">已激活并绑定（UID 2000 硬件输入就绪）</string>
+    <string name="shizuku_authorized_ondemand">已授权（按需绑定）</string>
+
+    <!-- Connection states -->
+    <string name="conn_disconnected">未连接</string>
+    <string name="conn_error_empty">错误：Hub 地址或 Token 为空</string>
+    <string name="conn_connecting">正在连接 %1$s...</string>
+    <string name="conn_connected">已连接（%1$s）</string>
+    <string name="conn_reconnecting">%1$d 秒后重连...</string>
+
+    <!-- Notification -->
+    <string name="notif_channel_name">ForgeDock 组网保活服务</string>
+    <string name="notif_title">ForgeDock Android 节点</string>
+    <string name="notif_connecting">正在连接 Hub...</string>
+    <string name="notif_connected">已连接：%1$s</string>
+    <string name="notif_reconnecting">正在重连...</string>
+
+    <!-- Hub Config -->
+    <string name="label_hub_url">Hub WebSocket 地址</string>
+    <string name="hint_hub_url">wss://your-hub.example.com/ws/node</string>
+    <string name="label_node_id">节点 ID</string>
+    <string name="hint_node_id">android-phone</string>
+    <string name="label_node_token">节点 Token</string>
+    <string name="hint_node_token">粘贴 Hub 的 node_token</string>
+
+    <!-- Engine Mode -->
+    <string name="label_engine_mode">控制引擎模式</string>
+    <string name="mode_auto">自动模式（Shizuku 硬件输入 + 无障碍兜底）</string>
+    <string name="mode_shizuku">仅 Shizuku 隐身（保持无障碍关闭）</string>
+    <string name="mode_a11y">仅无障碍模式（无需 Shizuku）</string>
+
+    <!-- Stealth & Auto-Unlock -->
+    <string name="section_stealth_unlock">隐身与自动解锁（本地加密存储）</string>
+    <string name="cb_ondemand_a11y">按需启用无障碍（空闲 60 秒自动关闭）</string>
+    <string name="cb_auto_unlock">自动亮屏并使用已存 PIN 解锁（需 Shizuku）</string>
+    <string name="hint_pin_empty">输入锁屏 PIN / 密码（仅加密存本地）</string>
+    <string name="hint_pin_saved">PIN 已加密保存 — 输入新密码可替换</string>
+    <string name="btn_save_pin">加密保存 PIN</string>
+    <string name="btn_clear_pin">清除 PIN</string>
+    <string name="toast_pin_required">请先输入锁屏 PIN 或密码</string>
+    <string name="toast_pin_saved">锁屏 PIN 已保存（Keystore AES-GCM 加密）</string>
+    <string name="toast_pin_encrypt_failed">PIN 加密保存失败</string>
+    <string name="toast_pin_cleared">已清除保存的 PIN</string>
+
+    <!-- Primary & Permission Actions -->
+    <string name="btn_connect">连接 Hub</string>
+    <string name="btn_disconnect">断开连接</string>
+    <string name="btn_auth_shizuku">授权 Shizuku</string>
+    <string name="btn_a11y_settings">无障碍设置</string>
+    <string name="btn_battery_opt">关闭电池优化（后台保活）</string>
+    <string name="btn_check_update">检查更新</string>
+    <string name="btn_check_update_ver">检查更新 (v%1$s)</string>
+    <string name="btn_checking_github">正在检查 GitHub...</string>
+    <string name="btn_downloading_ver">正在下载 v%1$s... %2$d%%</string>
+    <string name="btn_installing_ver">正在安装 v%1$s...</string>
+
+    <!-- Update Dialog & Toasts -->
+    <string name="toast_up_to_date">已是最新版本 (v%1$s)</string>
+    <string name="toast_update_check_failed">检查更新失败：%1$s</string>
+    <string name="update_unknown_size">未知大小</string>
+    <string name="update_dialog_title">发现新版本：v%1$s</string>
+    <string name="update_dialog_msg">当前版本：v%1$s\n最新版本：v%2$s（%3$s）\n\n%4$s</string>
+    <string name="update_btn_github">GitHub 更新</string>
+    <string name="update_btn_mirror">国内镜像更新</string>
+    <string name="update_btn_later">稍后</string>
+    <string name="toast_installing_shizuku">正在通过 Shizuku 静默安装 v%1$s...</string>
+    <string name="toast_installer_opened">已打开 v%1$s 安装界面</string>
+    <string name="toast_update_failed">更新失败：%1$s</string>
+
+    <!-- Logs -->
+    <string name="label_live_logs">实时节点日志</string>
+    <string name="logs_ready">就绪。\n</string>
+</resources>

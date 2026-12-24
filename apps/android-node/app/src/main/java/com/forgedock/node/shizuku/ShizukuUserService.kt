@@ -266,6 +266,10 @@ class ShizukuUserService : IShizukuControl.Stub() {
     }
 
     override fun injectKeyEvent(keyCode: Int): Boolean {
+        return injectKeyEventDisplay(keyCode, 0)
+    }
+
+    override fun injectKeyEventDisplay(keyCode: Int, displayId: Int): Boolean {
         val now = SystemClock.uptimeMillis()
         val down = KeyEvent(
             now, now, KeyEvent.ACTION_DOWN, keyCode, 0, 0,
@@ -275,10 +279,51 @@ class ShizukuUserService : IShizukuControl.Stub() {
             now, now + 15L, KeyEvent.ACTION_UP, keyCode, 0, 0,
             KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD
         )
-        if (injectEvent(down) && injectEvent(up)) {
+        if (injectEvent(down, displayId) && injectEvent(up, displayId)) {
             return true
         }
-        return runShell("input keyevent $keyCode", 5).first == 0
+        val dispFlag = if (displayId > 0) "-d $displayId " else ""
+        return runShell("input ${dispFlag}keyevent $keyCode", 5).first == 0
+    }
+
+    override fun getTopPackage(displayId: Int): String {
+        val dispRegex = Regex("mDisplayId=(\\d+)")
+        val pkgRegex = Regex("u\\d+\\s+([a-zA-Z0-9._]+)/")
+        val (_, winOut) = runShell(
+            "dumpsys window displays 2>/dev/null | grep -E 'mDisplayId=|mCurrentFocus=|mFocusedApp='",
+            3
+        )
+        var curDisplay = -1
+        var focusedAppPkg = ""
+        for (rawLine in winOut.lineSequence()) {
+            val line = rawLine.trim()
+            val dispMatch = dispRegex.find(line)
+            if (dispMatch != null) {
+                curDisplay = dispMatch.groupValues[1].toIntOrNull() ?: -1
+                continue
+            }
+            val matchesDisplay = (curDisplay == displayId) || (displayId <= 0 && curDisplay < 0)
+            if (!matchesDisplay) continue
+            if (line.contains("mCurrentFocus=")) {
+                val pkg = pkgRegex.find(line)?.groupValues?.getOrNull(1).orEmpty()
+                if (pkg.isNotEmpty()) return pkg
+            } else if (line.contains("mFocusedApp=") && focusedAppPkg.isEmpty()) {
+                val pkg = pkgRegex.find(line)?.groupValues?.getOrNull(1).orEmpty()
+                if (pkg.isNotEmpty()) focusedAppPkg = pkg
+            }
+        }
+        if (focusedAppPkg.isNotEmpty()) return focusedAppPkg
+        if (displayId <= 0) {
+            val (_, actOut) = runShell(
+                "dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity|mResumedActivity' | head -n 4",
+                3
+            )
+            for (line in actOut.lineSequence()) {
+                val pkg = pkgRegex.find(line)?.groupValues?.getOrNull(1).orEmpty()
+                if (pkg.isNotEmpty()) return pkg
+            }
+        }
+        return ""
     }
 
     override fun inputText(text: String): Boolean {
@@ -325,6 +370,8 @@ class ShizukuUserService : IShizukuControl.Stub() {
             val res = runShell("am start ${dispFlag}-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n $comp </dev/null >/dev/null 2>&1", 6)
             if (res.first == 0) return true
         }
+        // `monkey` cannot target secondary/virtual displays; fail closed instead of launching onto display 0.
+        if (displayId > 0) return false
         val monkeyCmd = "monkey -p $safePkg -c android.intent.category.LAUNCHER 1 </dev/null >/dev/null 2>&1"
         return runShell(monkeyCmd, 6).first == 0
     }
@@ -340,11 +387,7 @@ class ShizukuUserService : IShizukuControl.Stub() {
         val out = ByteArrayOutputStream()
         proc.inputStream.use { it.copyTo(out) }
         proc.waitFor(10, TimeUnit.SECONDS)
-        val bytes = out.toByteArray()
-        if (bytes.isEmpty() && displayId > 0) {
-            return takeScreenshotPngDisplay(0)
-        }
-        return bytes
+        return out.toByteArray()
     }
 
     override fun takeScreenshotJpeg(maxEdge: Int, quality: Int): ByteArray {

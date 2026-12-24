@@ -43,6 +43,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "max_depth": { "type": "integer", "default": 8, "minimum": 1, "maximum": 20 },
                         "root_ref": { "type": "string", "description": "Optional @snapshot:eN ref to drill into" },
                         "previous_frame": { "type": "string", "description": "Optional frame_hash from an earlier desktop_snapshot; if unchanged, returns unchanged=true without repeating the tree" },
+                        "screen": { "type": "integer", "minimum": 0, "description": "Optional display index (Android: 1 auto-creates VirtualDisplay)" },
+                        "virtual_display": { "type": "boolean", "default": false, "description": "Target Android background VirtualDisplay" },
                         "timeout_ms": { "type": "integer" }
                     }
                 }
@@ -69,6 +71,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 100 },
                         "first": { "type": "boolean", "default": false },
                         "count": { "type": "boolean", "default": false },
+                        "screen": { "type": "integer", "minimum": 0 },
+                        "virtual_display": { "type": "boolean", "default": false },
                         "timeout_ms": { "type": "integer" }
                     }
                 }
@@ -119,6 +123,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "include_base64": { "type": "boolean", "default": false },
                         "app": { "type": "string" },
                         "window_id": { "type": "string" },
+                        "screen": { "type": "integer", "minimum": 0 },
+                        "virtual_display": { "type": "boolean", "default": false },
                         "timeout_ms": { "type": "integer" }
                     },
                     "required": ["ref_id", "text"]
@@ -134,6 +140,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "combo": { "type": "string" },
                         "app": { "type": "string" },
                         "window_id": { "type": "string" },
+                        "screen": { "type": "integer", "minimum": 0 },
+                        "virtual_display": { "type": "boolean", "default": false },
                         "headed": { "type": "boolean", "default": false, "description": "Activate and focus the target window before sending the key combo" },
                         "force": { "type": "boolean", "default": false },
                         "return_snapshot": { "type": "boolean", "default": false },
@@ -157,7 +165,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "node": { "type": "string" },
                         "app": { "type": "string", "description": "Target application name" },
                         "window_id": { "type": "string", "description": "Target window ID" },
-                        "screen": { "type": "integer", "minimum": 0, "description": "Optional display index (cannot combine with app/window_id)" },
+                        "screen": { "type": "integer", "minimum": 0, "description": "Optional display index (cannot combine with app/window_id; Android: 1 uses VirtualDisplay)" },
+                        "virtual_display": { "type": "boolean", "default": false, "description": "Capture Android background VirtualDisplay" },
                         "output_path": { "type": "string", "description": "Optional file path to save PNG instead of returning inline MCP ImageContent" },
                         "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096, "description": "Max long-edge resolution in pixels (use 480 for fast low-res preview)" },
                         "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95, "description": "JPEG quality (20..95; use 35..45 for fast low-res preview)" },
@@ -179,6 +188,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "app": { "type": "string", "description": "Target application name" },
                         "window_id": { "type": "string", "description": "Target window ID" },
                         "screen": { "type": "integer", "minimum": 0, "description": "Display index if clicking on screen rather than a window" },
+                        "virtual_display": { "type": "boolean", "default": false },
                         "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
                         "count": { "type": "integer", "default": 1, "minimum": 1, "maximum": 3 },
                         "modifiers": { "type": "array", "items": { "type": "string", "enum": ["shift", "ctrl", "alt", "meta", "cmd"] } },
@@ -211,6 +221,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "app": { "type": "string" },
                         "window_id": { "type": "string" },
                         "screen": { "type": "integer", "minimum": 0 },
+                        "virtual_display": { "type": "boolean", "default": false },
                         "headed": { "type": "boolean", "default": true },
                         "return_screenshot": { "type": "boolean", "default": false },
                         "return_snapshot": { "type": "boolean", "default": false },
@@ -240,6 +251,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "app": { "type": "string" },
                         "window_id": { "type": "string" },
                         "screen": { "type": "integer", "minimum": 0 },
+                        "virtual_display": { "type": "boolean", "default": false },
                         "duration_ms": { "type": "integer", "minimum": 50, "maximum": 5000 },
                         "headed": { "type": "boolean", "default": true },
                         "return_screenshot": { "type": "boolean", "default": false },
@@ -263,6 +275,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "text": { "type": "string", "description": "Text to paste into the focused input" },
                         "app": { "type": "string", "description": "Target application name" },
                         "window_id": { "type": "string", "description": "Target window ID" },
+                        "screen": { "type": "integer", "minimum": 0 },
+                        "virtual_display": { "type": "boolean", "default": false },
                         "ref_id": { "type": "string", "description": "Optional @snapshot:eN ref to click before pasting" },
                         "x": { "type": "number", "minimum": 0, "maximum": 1000, "description": "Optional 0..1000 x coordinate to click before pasting" },
                         "y": { "type": "number", "minimum": 0, "maximum": 1000, "description": "Optional 0..1000 y coordinate to click before pasting" },
@@ -289,6 +303,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "node": { "type": "string" },
                         "app": { "type": "string", "description": "Target application name" },
                         "window_id": { "type": "string", "description": "Target window ID" },
+                        "screen": { "type": "integer", "minimum": 0 },
+                        "virtual_display": { "type": "boolean", "default": false },
                         "until_text": { "type": "string", "description": "Wait until this text appears in the accessibility tree (case-insensitive)" },
                         "until_gone": { "type": "string", "description": "Wait until this text disappears from the accessibility tree (case-insensitive)" },
                         "until_frame_changed": { "type": "string", "description": "Previous frame_hash; wait until the window tree hash differs" },
@@ -307,6 +323,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "node": { "type": "string" },
                         "app": { "type": "string", "description": "Default app name inherited by steps" },
                         "window_id": { "type": "string", "description": "Default window_id inherited by steps" },
+                        "screen": { "type": "integer", "minimum": 0, "description": "Default display index inherited by steps" },
+                        "virtual_display": { "type": "boolean", "default": false, "description": "Default VirtualDisplay flag inherited by steps (Android)" },
                         "headed": { "type": "boolean", "default": false },
                         "dry_run": { "type": "boolean", "default": false, "description": "Validate step syntax and target window without sending any real input" },
                         "steps": {
@@ -345,7 +363,10 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                                     "duration_ms": { "type": "integer", "minimum": 50, "maximum": 5000 },
                                     "ms": { "type": "integer", "minimum": 0, "maximum": 15000 },
                                     "settle_ms": { "type": "integer", "minimum": 0, "maximum": 1500 },
-                                    "skip_settle": { "type": "boolean" }
+                                    "skip_settle": { "type": "boolean" },
+                                    "screen": { "type": "integer", "minimum": 0 },
+                                    "virtual_display": { "type": "boolean" },
+                                    "mute_audio": { "type": "boolean" }
                                 },
                                 "required": ["action"]
                             }
@@ -395,7 +416,10 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "node": { "type": "string" },
                         "app": { "type": "string" },
                         "window_id": { "type": "string" },
-                        "title": { "type": "string" }
+                        "title": { "type": "string" },
+                        "screen": { "type": "integer", "minimum": 0 },
+                        "virtual_display": { "type": "boolean", "default": false },
+                        "mute_audio": { "type": "boolean", "default": true }
                     }
                 }
             }),
@@ -408,7 +432,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "node": { "type": "string" },
                         "app": { "type": "string" },
                         "window_id": { "type": "string" },
-                        "force": { "type": "boolean", "default": false }
+                        "force": { "type": "boolean", "default": false },
+                        "freeze": { "type": "boolean", "default": false, "description": "Android: use am freeze (fallback am set-inactive) instead of am force-stop" }
                     },
                     "required": ["app"]
                 }

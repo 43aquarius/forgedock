@@ -325,7 +325,10 @@ pub fn core_tool_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "node": { "type": "string" },
-                    "target": { "type": "string", "description": "URL, file path, folder path, or app name" }
+                    "target": { "type": "string", "description": "URL, file path, folder path, or app name" },
+                    "screen": { "type": "integer", "minimum": 0, "description": "Target display index (Android: 1 auto-creates VirtualDisplay)" },
+                    "virtual_display": { "type": "boolean", "default": false, "description": "Launch on Android background VirtualDisplay" },
+                    "mute_audio": { "type": "boolean", "default": true, "description": "Mute PLAY_AUDIO via appops when launching on Android VirtualDisplay" }
                 },
                 "required": ["target"]
             }

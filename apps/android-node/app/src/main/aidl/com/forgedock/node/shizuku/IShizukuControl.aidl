@@ -18,4 +18,6 @@ interface IShizukuControl {
     byte[] takeScreenshotJpegDisplay(int maxEdge, int quality, int displayId) = 14;
     boolean launchApp(String packageOrUri, int displayId) = 15;
     boolean unlockWithPin(String pin) = 16;
+    boolean injectKeyEventDisplay(int keyCode, int displayId) = 17;
+    String getTopPackage(int displayId) = 18;
 }

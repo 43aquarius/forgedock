@@ -6,6 +6,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import com.forgedock.node.BuildConfig
+import com.forgedock.node.R
 import rikka.shizuku.Shizuku
 
 object ShizukuManager {
@@ -78,5 +79,12 @@ object ShizukuManager {
         !hasPermission() -> "Running (tap Authorize Shizuku)"
         service != null -> "Active & Bound (UID 2000 HW Input Ready)"
         else -> "Authorized (binds on demand)"
+    }
+
+    fun statusSummary(context: Context): String = when {
+        !isShizukuRunning() -> context.getString(R.string.shizuku_not_running)
+        !hasPermission() -> context.getString(R.string.shizuku_need_auth)
+        service != null -> context.getString(R.string.shizuku_active_bound)
+        else -> context.getString(R.string.shizuku_authorized_ondemand)
     }
 }

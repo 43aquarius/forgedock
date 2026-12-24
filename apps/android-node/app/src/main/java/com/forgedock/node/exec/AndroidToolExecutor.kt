@@ -10,6 +10,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -32,12 +33,14 @@ import com.forgedock.node.BuildConfig
 import com.forgedock.node.EngineMode
 import com.forgedock.node.NodeConfig
 import com.forgedock.node.a11y.ForgeDockAccessibilityService
+import com.forgedock.node.a11y.compressBitmapToJpeg
 import com.forgedock.node.mesh.MeshClientService
 import com.forgedock.node.shizuku.IShizukuControl
 import com.forgedock.node.shizuku.ShizukuManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -46,6 +49,8 @@ class AndroidToolExecutor(private val context: Context) {
 
     companion object {
         private val unlockFailedLockout = AtomicBoolean(false)
+        private const val VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH = 1 shl 6
+        private const val VIRTUAL_DISPLAY_FLAG_TRUSTED = 1 shl 10
 
         fun resetUnlockLockout() {
             unlockFailedLockout.set(false)
@@ -58,6 +63,15 @@ class AndroidToolExecutor(private val context: Context) {
     private var virtualReader: ImageReader? = null
     @Volatile
     private var virtualDisplayId: Int = -1
+    @Volatile
+    private var virtualDisplayWidth: Int = 0
+    @Volatile
+    private var virtualDisplayHeight: Int = 0
+    @Volatile
+    private var virtualDisplayFlagsUsed: Int = 0
+    @Volatile
+    private var lastVirtualJpeg: Triple<ByteArray, Int, Int>? = null
+    private val mutedVirtualPackages = Collections.synchronizedSet(LinkedHashSet<String>())
 
     private fun screenSize(): Pair<Int, Int> {
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -105,41 +119,184 @@ class AndroidToolExecutor(private val context: Context) {
         return ForgeDockAccessibilityService.instance
     }
 
-    private fun toPixel(normX: Double, normY: Double): Pair<Float, Float> {
-        val (w, h) = screenSize()
+    private fun screenSizeForDisplay(displayId: Int): Pair<Int, Int> {
+        if (displayId <= 0) return screenSize()
+        if (displayId == virtualDisplayId && virtualDisplayWidth > 0 && virtualDisplayHeight > 0) {
+            return Pair(virtualDisplayWidth, virtualDisplayHeight)
+        }
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val disp = dm.getDisplay(displayId)
+        if (disp != null) {
+            val mode = disp.mode
+            if (mode != null && mode.physicalWidth > 0 && mode.physicalHeight > 0) {
+                return Pair(mode.physicalWidth, mode.physicalHeight)
+            }
+            @Suppress("DEPRECATION")
+            val metrics = DisplayMetrics().also { disp.getRealMetrics(it) }
+            if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+                return Pair(metrics.widthPixels, metrics.heightPixels)
+            }
+        }
+        return screenSize()
+    }
+
+    private fun toPixel(normX: Double, normY: Double, displayId: Int = 0): Pair<Float, Float> {
+        val (w, h) = screenSizeForDisplay(displayId)
         val px = ((normX.coerceIn(0.0, 1000.0) / 1000.0) * w).toFloat()
         val py = ((normY.coerceIn(0.0, 1000.0) / 1000.0) * h).toFloat()
         return Pair(px, py)
     }
 
     @Synchronized
-    private fun ensureVirtualDisplay(): Int {
+    private fun ensureVirtualDisplay(shortEdgeTarget: Int = 720): Int {
         if (virtualDisplay != null && virtualDisplayId > 0) {
             return virtualDisplayId
         }
-        val (w, h) = screenSize()
-        val dpi = screenDpi()
+        val (physW, physH) = screenSize()
+        val physDpi = screenDpi()
+        val shortEdge = minOf(physW, physH)
+        val (vw, vh, vdpi) = if (shortEdge > shortEdgeTarget && shortEdgeTarget >= 360) {
+            val scale = shortEdgeTarget.toFloat() / shortEdge.toFloat()
+            val nw = ((physW * scale).toInt().coerceAtLeast(360) and 0x7FFFFFFE)
+            val nh = ((physH * scale).toInt().coerceAtLeast(360) and 0x7FFFFFFE)
+            val ndpi = (physDpi * scale).toInt().coerceIn(160, 480)
+            Triple(nw, nh, ndpi)
+        } else {
+            Triple(physW, physH, physDpi)
+        }
+
         val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-        val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-        val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+        val reader = ImageReader.newInstance(vw, vh, PixelFormat.RGBA_8888, 2)
+        val baseFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-        val vd = dm.createVirtualDisplay("ForgeDockVirtual", w, h, dpi, reader.surface, flags)
-            ?: throw IllegalStateException("Failed to create VirtualDisplay")
+        val candidateFlags = intArrayOf(
+            baseFlags or VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or VIRTUAL_DISPLAY_FLAG_TRUSTED,
+            baseFlags or VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH,
+            baseFlags
+        )
+
+        var created: VirtualDisplay? = null
+        var usedFlags = 0
+        var lastError: Throwable? = null
+        for (flags in candidateFlags) {
+            val attempt = runCatching {
+                dm.createVirtualDisplay("ForgeDockVirtual", vw, vh, vdpi, reader.surface, flags)
+            }
+            val vd = attempt.getOrNull()
+            if (vd != null) {
+                created = vd
+                usedFlags = flags
+                break
+            }
+            lastError = attempt.exceptionOrNull()
+        }
+
+        if (created == null) {
+            runCatching { reader.close() }
+            throw IllegalStateException("Failed to create VirtualDisplay: ${lastError?.message ?: "null"}")
+        }
+
         virtualReader = reader
-        virtualDisplay = vd
-        virtualDisplayId = vd.display.displayId
-        MeshClientService.appendLog("Created VirtualDisplay #$virtualDisplayId (${w}x${h})")
+        virtualDisplay = created
+        virtualDisplayId = created.display.displayId
+        virtualDisplayWidth = vw
+        virtualDisplayHeight = vh
+        virtualDisplayFlagsUsed = usedFlags
+        lastVirtualJpeg = null
+        MeshClientService.appendLog(
+            "Created VirtualDisplay #$virtualDisplayId (${vw}x${vh} @${vdpi}dpi, flags=0x${usedFlags.toString(16)})"
+        )
         return virtualDisplayId
+    }
+
+    @Synchronized
+    private fun captureVirtualDisplayJpeg(maxEdge: Int, quality: Int): Triple<ByteArray, Int, Int>? {
+        val reader = virtualReader ?: return null
+        val image = runCatching { reader.acquireLatestImage() }.getOrNull()
+            ?: return lastVirtualJpeg
+        val result = try {
+            val plane = image.planes.firstOrNull() ?: return lastVirtualJpeg
+            val buffer = plane.buffer
+            val pixelStride = plane.pixelStride
+            val rowStride = plane.rowStride
+            val rowPadding = rowStride - pixelStride * image.width
+            val paddedW = image.width + (if (pixelStride > 0 && rowPadding > 0) rowPadding / pixelStride else 0)
+            val fullBmp = Bitmap.createBitmap(paddedW, image.height, Bitmap.Config.ARGB_8888)
+            fullBmp.copyPixelsFromBuffer(buffer)
+            val cropped = if (paddedW != image.width) {
+                val c = Bitmap.createBitmap(fullBmp, 0, 0, image.width, image.height)
+                fullBmp.recycle()
+                c
+            } else {
+                fullBmp
+            }
+            try {
+                compressBitmapToJpeg(cropped, maxEdge, quality)
+            } finally {
+                cropped.recycle()
+            }
+        } catch (_: Throwable) {
+            lastVirtualJpeg
+        } finally {
+            runCatching { image.close() }
+        }
+        if (result != null) {
+            lastVirtualJpeg = result
+        }
+        return result
+    }
+
+    private fun muteVirtualPackage(sz: IShizukuControl, pkg: String): Boolean {
+        val safePkg = pkg.replace(Regex("[^a-zA-Z0-9._]"), "")
+        if (safePkg.isEmpty()) return false
+        val out = runCatching {
+            sz.execShell("appops set $safePkg PLAY_AUDIO ignore </dev/null >/dev/null 2>&1", 4)
+        }.getOrDefault("")
+        val ok = out.startsWith("EXIT_CODE:0")
+        if (ok) mutedVirtualPackages.add(safePkg)
+        return ok
+    }
+
+    private fun restoreMutedVirtualPackages(onlyPkg: String? = null): Int {
+        val sz = shizuku() ?: return 0
+        val safeOnly = onlyPkg?.replace(Regex("[^a-zA-Z0-9._]"), "")?.ifEmpty { null }
+        val targets = synchronized(mutedVirtualPackages) {
+            if (onlyPkg != null) {
+                if (safeOnly != null && safeOnly in mutedVirtualPackages) listOf(safeOnly) else emptyList()
+            } else {
+                mutedVirtualPackages.toList()
+            }
+        }
+        if (targets.isEmpty()) return 0
+        var restored = 0
+        for (pkg in targets) {
+            val out = runCatching {
+                sz.execShell("appops set $pkg PLAY_AUDIO allow </dev/null >/dev/null 2>&1", 4)
+            }.getOrDefault("")
+            if (out.startsWith("EXIT_CODE:0")) {
+                mutedVirtualPackages.remove(pkg)
+                restored++
+            }
+        }
+        if (restored > 0) {
+            MeshClientService.appendLog("Restored PLAY_AUDIO for $restored virtual-display package(s)")
+        }
+        return restored
     }
 
     @Synchronized
     fun releaseVirtualDisplay(): Boolean {
         val had = virtualDisplay != null
+        restoreMutedVirtualPackages()
         runCatching { virtualDisplay?.release() }
         runCatching { virtualReader?.close() }
         virtualDisplay = null
         virtualReader = null
         virtualDisplayId = -1
+        virtualDisplayWidth = 0
+        virtualDisplayHeight = 0
+        virtualDisplayFlagsUsed = 0
+        lastVirtualJpeg = null
         if (had) MeshClientService.appendLog("Released VirtualDisplay")
         return had
     }
@@ -224,6 +381,33 @@ class AndroidToolExecutor(private val context: Context) {
         }
     }
 
+    private fun thermalStatusName(status: Int): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "UNSUPPORTED"
+        return when (status) {
+            PowerManager.THERMAL_STATUS_NONE -> "NONE"
+            PowerManager.THERMAL_STATUS_LIGHT -> "LIGHT"
+            PowerManager.THERMAL_STATUS_MODERATE -> "MODERATE"
+            PowerManager.THERMAL_STATUS_SEVERE -> "SEVERE"
+            PowerManager.THERMAL_STATUS_CRITICAL -> "CRITICAL"
+            PowerManager.THERMAL_STATUS_EMERGENCY -> "EMERGENCY"
+            PowerManager.THERMAL_STATUS_SHUTDOWN -> "SHUTDOWN"
+            else -> "UNKNOWN($status)"
+        }
+    }
+
+    private fun currentThermalInfo(): Pair<Int, String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return Pair(-1, "UNSUPPORTED")
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val code = runCatching { pm.currentThermalStatus }.getOrDefault(-1)
+        return Pair(code, thermalStatusName(code))
+    }
+
+    private fun readBatteryTempC(battIntent: Intent?): Double? {
+        val raw = battIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+        if (raw == Int.MIN_VALUE || raw <= -500 || raw >= 2000) return null
+        return Math.round(raw.toDouble()) / 10.0
+    }
+
     private fun execSysInfo(): String {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
@@ -242,6 +426,8 @@ class AndroidToolExecutor(private val context: Context) {
         val level = battIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = battIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
         val batteryPct = if (level >= 0 && scale > 0) (level * 100 / scale) else -1
+        val batteryTempC = readBatteryTempC(battIntent)
+        val (thermalCode, thermalName) = currentThermalInfo()
 
         return JSONObject().apply {
             put("hostname", "${Build.MANUFACTURER} ${Build.MODEL}")
@@ -254,6 +440,9 @@ class AndroidToolExecutor(private val context: Context) {
             put("screen_interactive", pm.isInteractive)
             put("screen_locked", km.isKeyguardLocked)
             put("battery_pct", batteryPct)
+            if (batteryTempC != null) put("battery_temp_c", batteryTempC)
+            put("thermal_status", thermalName)
+            put("thermal_status_code", thermalCode)
             put("engine_mode", cfg.engineMode.name)
             put("shizuku_ready", shizuku() != null)
             put("accessibility_ready", ForgeDockAccessibilityService.instance != null)
@@ -263,6 +452,13 @@ class AndroidToolExecutor(private val context: Context) {
             put("keep_connected", NodeConfig.shouldKeepConnected(context))
             put("last_inbound_age_ms", MeshClientService.lastInboundAgeMs())
             put("virtual_display_id", virtualDisplayId)
+            if (virtualDisplayId > 0) {
+                put("virtual_display_size", "${virtualDisplayWidth}x${virtualDisplayHeight}")
+                put("virtual_display_flags", "0x${virtualDisplayFlagsUsed.toString(16)}")
+            }
+            put("virtual_display_muted_packages", JSONArray().apply {
+                synchronized(mutedVirtualPackages) { mutedVirtualPackages.forEach { put(it) } }
+            })
             put("cpu", JSONObject().apply {
                 put("cores", Runtime.getRuntime().availableProcessors())
                 put("global_usage_pct", 0.0)
@@ -351,36 +547,72 @@ class AndroidToolExecutor(private val context: Context) {
             }
         }
 
-        // 2. Fallback to Android 11+ AccessibilityService.takeScreenshot
-        a11y(enableOnDemand = true)?.takeScreenshotJpeg(maxEdge, quality)?.let { (jpeg, w, h) ->
-            return JSONObject().apply {
-                put("status", "ok")
-                put("engine", "accessibility")
-                put("display_id", 0)
-                put("coord_space", "0..1000")
-                put("width", w)
-                put("height", h)
-                put("base64", Base64.encodeToString(jpeg, Base64.NO_WRAP))
-                saveScreenshotIfRequested(jpeg, outputPath, this)
+        // 2. VirtualDisplay ImageReader fallback when `screencap -d <id>` is blocked or empty
+        if (displayId > 0 && displayId == virtualDisplayId) {
+            captureVirtualDisplayJpeg(maxEdge, quality)?.let { (jpeg, w, h) ->
+                return JSONObject().apply {
+                    put("status", "ok")
+                    put("engine", "virtual_image_reader")
+                    put("display_id", displayId)
+                    put("coord_space", "0..1000")
+                    put("width", w)
+                    put("height", h)
+                    put("base64", Base64.encodeToString(jpeg, Base64.NO_WRAP))
+                    saveScreenshotIfRequested(jpeg, outputPath, this)
+                }
             }
         }
 
-        throw IllegalStateException("Screenshot unavailable: authorize Shizuku (recommended) or enable Accessibility Service (Android 11+)")
+        // 3. Fallback to Android 11+ AccessibilityService.takeScreenshot (main display only)
+        if (displayId <= 0) {
+            a11y(enableOnDemand = true)?.takeScreenshotJpeg(maxEdge, quality)?.let { (jpeg, w, h) ->
+                return JSONObject().apply {
+                    put("status", "ok")
+                    put("engine", "accessibility")
+                    put("display_id", 0)
+                    put("coord_space", "0..1000")
+                    put("width", w)
+                    put("height", h)
+                    put("base64", Base64.encodeToString(jpeg, Base64.NO_WRAP))
+                    saveScreenshotIfRequested(jpeg, outputPath, this)
+                }
+            }
+        }
+
+        throw IllegalStateException(
+            if (displayId > 0) "Screenshot unavailable for virtual display #$displayId (no rendered frame yet and screencap returned empty)"
+            else "Screenshot unavailable: authorize Shizuku (recommended) or enable Accessibility Service (Android 11+)"
+        )
     }
 
-    private fun maybeAttachPostScreenshot(result: JSONObject, args: JSONObject, defaultWaitMs: Int): String {
+    private fun maybeAttachPostScreenshot(
+        result: JSONObject,
+        args: JSONObject,
+        defaultWaitMs: Int,
+        overrideDisplayId: Int? = null
+    ): String {
         val wantShot = args.optBoolean("return_screenshot", false)
         val wantSnap = args.optBoolean("return_snapshot", false)
         if (wantShot || wantSnap) {
-            val waitMs = args.optInt("post_action_wait_ms", defaultWaitMs).coerceIn(0, 5000)
+            val obsArgs = if (
+                overrideDisplayId != null &&
+                overrideDisplayId > 0 &&
+                !args.has("screen") &&
+                !args.optBoolean("virtual_display", false)
+            ) {
+                JSONObject(args.toString()).apply { put("screen", overrideDisplayId) }
+            } else {
+                args
+            }
+            val waitMs = obsArgs.optInt("post_action_wait_ms", defaultWaitMs).coerceIn(0, 5000)
             if (waitMs > 0) Thread.sleep(waitMs.toLong())
             if (wantShot) {
-                runCatching { execScreenshot(args) }.onSuccess { shot ->
+                runCatching { execScreenshot(obsArgs) }.onSuccess { shot ->
                     result.put("post_action_screenshot", shot)
                 }
             }
             if (wantSnap) {
-                runCatching { JSONObject(execSnapshot(args)) }.onSuccess { snap ->
+                runCatching { JSONObject(execSnapshot(obsArgs)) }.onSuccess { snap ->
                     result.put("post_action_snapshot", snap)
                 }
             }
@@ -389,8 +621,7 @@ class AndroidToolExecutor(private val context: Context) {
     }
 
     private fun execSnapshot(args: JSONObject): String {
-        ensureScreenReady(0, allowUnlock = true)
-        val (w, h) = screenSize()
+        val displayId = resolveDisplayId(args)
         val maxDepth = args.optInt("max_depth", 10).coerceIn(1, 25)
         val interactiveOnly = args.optBoolean("interactive_only", true)
         val compact = args.optBoolean("compact", true)
@@ -399,16 +630,24 @@ class AndroidToolExecutor(private val context: Context) {
         val visibleOnly = args.optBoolean("visible_only", true)
 
         a11y(enableOnDemand = true)?.let { svc ->
+            val effDisplayId = rootRef?.let { svc.getCachedRef(it)?.displayId } ?: displayId
+            ensureScreenReady(effDisplayId, allowUnlock = true)
+            val (effW, effH) = screenSizeForDisplay(effDisplayId)
             return svc.captureSnapshot(
-                w, h, maxDepth, interactiveOnly, compact, rootRef, previousFrame, visibleOnly
+                effW, effH, maxDepth, interactiveOnly, compact, rootRef, previousFrame, visibleOnly, effDisplayId
             ).toString()
         }
 
-        // Shizuku Stealth fallback: uiautomator dump XML
+        // Shizuku Stealth fallback: uiautomator dump XML only supports display 0
+        if (displayId > 0) {
+            throw IllegalStateException("Virtual display #$displayId snapshot requires Accessibility Service (Android 11+)")
+        }
+        ensureScreenReady(0, allowUnlock = true)
         shizuku()?.let { sz ->
             val xml = sz.dumpUiXml()
             return JSONObject().apply {
                 put("engine", "shizuku_uiautomator")
+                put("display_id", 0)
                 put("tree_status", if (xml.contains("<node")) "rich" else "empty")
                 put("coord_space", "0..1000")
                 put("xml", xml.take(24000))
@@ -419,8 +658,7 @@ class AndroidToolExecutor(private val context: Context) {
     }
 
     private fun execFind(args: JSONObject): String {
-        ensureScreenReady(0, allowUnlock = true)
-        val (w, h) = screenSize()
+        val displayId = resolveDisplayId(args)
         val svc = a11y(enableOnDemand = true)
             ?: throw IllegalStateException("desktop_find requires Accessibility Service")
         val text = args.optString("text", "").ifBlank { null }
@@ -436,9 +674,12 @@ class AndroidToolExecutor(private val context: Context) {
         val visibleOnly = args.optBoolean("visible_only", true)
         val includeContext = args.optBoolean("include_context", true)
         val nearText = args.optString("near_text", "").ifBlank { null }
+        val effDisplayId = rootRef?.let { svc.getCachedRef(it)?.displayId } ?: displayId
+        ensureScreenReady(effDisplayId, allowUnlock = true)
+        val (effW, effH) = screenSizeForDisplay(effDisplayId)
         return svc.findElements(
-            screenW = w,
-            screenH = h,
+            screenW = effW,
+            screenH = effH,
             text = text,
             name = name,
             description = description,
@@ -451,7 +692,8 @@ class AndroidToolExecutor(private val context: Context) {
             countOnly = countOnly,
             visibleOnly = visibleOnly,
             includeContext = includeContext,
-            nearText = nearText
+            nearText = nearText,
+            displayId = effDisplayId
         ).toString()
     }
 
@@ -461,10 +703,11 @@ class AndroidToolExecutor(private val context: Context) {
         untilFrameChanged: String?,
         timeoutMs: Int,
         maxDepth: Int,
-        returnSnapshot: Boolean
+        returnSnapshot: Boolean,
+        displayId: Int = 0
     ): JSONObject {
-        ensureScreenReady(0, allowUnlock = true)
-        val (w, h) = screenSize()
+        ensureScreenReady(displayId, allowUnlock = true)
+        val (w, h) = screenSizeForDisplay(displayId)
         val svc = a11y(enableOnDemand = true)
             ?: throw IllegalStateException("desktop_wait_for requires Accessibility Service")
         val started = SystemClock.uptimeMillis()
@@ -476,13 +719,13 @@ class AndroidToolExecutor(private val context: Context) {
             var matched = false
             var matchedSnap: JSONObject? = null
             if (!untilText.isNullOrBlank()) {
-                val res = svc.findElements(w, h, text = untilText, first = true, countOnly = true)
+                val res = svc.findElements(w, h, text = untilText, first = true, countOnly = true, displayId = displayId)
                 matched = res.optInt("total_matches", 0) > 0
             } else if (!untilGone.isNullOrBlank()) {
-                val res = svc.findElements(w, h, text = untilGone, first = true, countOnly = true)
+                val res = svc.findElements(w, h, text = untilGone, first = true, countOnly = true, displayId = displayId)
                 matched = res.optInt("total_matches", 0) == 0
             } else if (!untilFrameChanged.isNullOrBlank()) {
-                val snap = svc.captureSnapshot(w, h, maxDepth, interactiveOnly = false, compact = true)
+                val snap = svc.captureSnapshot(w, h, maxDepth, interactiveOnly = false, compact = true, displayId = displayId)
                 lastHash = snap.optString("frame_hash", "")
                 matched = lastHash.isNotEmpty() && lastHash != untilFrameChanged
                 if (matched && returnSnapshot) matchedSnap = snap
@@ -494,11 +737,12 @@ class AndroidToolExecutor(private val context: Context) {
                 val out = JSONObject().apply {
                     put("ok", true)
                     put("matched", true)
+                    put("display_id", displayId)
                     put("elapsed_ms", SystemClock.uptimeMillis() - started)
                     if (lastHash.isNotEmpty()) put("frame_hash", lastHash)
                 }
                 if (returnSnapshot) {
-                    val snap = matchedSnap ?: svc.captureSnapshot(w, h, maxDepth, interactiveOnly = false, compact = true)
+                    val snap = matchedSnap ?: svc.captureSnapshot(w, h, maxDepth, interactiveOnly = false, compact = true, displayId = displayId)
                     out.put("snapshot", snap)
                 }
                 return out
@@ -526,7 +770,8 @@ class AndroidToolExecutor(private val context: Context) {
         val timeoutMs = args.optInt("timeout_ms", 3000)
         val maxDepth = args.optInt("max_depth", 10).coerceIn(1, 25)
         val returnSnapshot = args.optBoolean("return_snapshot", false)
-        return waitForCondition(untilText, untilGone, untilFrameChanged, timeoutMs, maxDepth, returnSnapshot).toString()
+        val displayId = resolveDisplayId(args)
+        return waitForCondition(untilText, untilGone, untilFrameChanged, timeoutMs, maxDepth, returnSnapshot, displayId).toString()
     }
 
     private fun execFocusWindow(args: JSONObject): String {
@@ -534,7 +779,11 @@ class AndroidToolExecutor(private val context: Context) {
             args.optString("target", "").ifBlank { args.optString("window_id", "") }
         }.trim()
         if (target.isEmpty()) throw IllegalArgumentException("Missing 'app' or 'target' for desktop_focus_window")
-        return execOpen(JSONObject().put("target", target))
+        val openArgs = JSONObject().put("target", target)
+        if (args.has("screen")) openArgs.put("screen", args.optInt("screen"))
+        if (args.has("virtual_display")) openArgs.put("virtual_display", args.optBoolean("virtual_display"))
+        if (args.has("mute_audio")) openArgs.put("mute_audio", args.optBoolean("mute_audio"))
+        return execOpen(openArgs)
     }
 
     private data class SettleOutcome(
@@ -550,14 +799,60 @@ class AndroidToolExecutor(private val context: Context) {
         return km.isKeyguardLocked
     }
 
+    private data class GuardA11yResolution(
+        val svc: ForgeDockAccessibilityService?,
+        val guardBlind: Boolean,
+        val topPackage: String?,
+        val wokenForHighRisk: Boolean
+    )
+
+    private fun resolveGuardA11y(
+        displayId: Int,
+        forceWake: Boolean = false
+    ): GuardA11yResolution {
+        val existing = a11y(enableOnDemand = false)
+        if (existing != null) {
+            return GuardA11yResolution(existing, guardBlind = false, topPackage = null, wokenForHighRisk = false)
+        }
+        if (forceWake) {
+            val woken = a11y(enableOnDemand = true)
+            return GuardA11yResolution(woken, guardBlind = (woken == null), topPackage = null, wokenForHighRisk = false)
+        }
+        val topPkg = runCatching { shizuku()?.getTopPackage(displayId) }.getOrNull()?.ifBlank { null }
+        if (SensitiveScreenGuard.isHighRiskPackage(topPkg)) {
+            MeshClientService.appendLog(
+                "Sensitive Guard: waking on-demand A11y for high-risk pkg=$topPkg (display=$displayId)"
+            )
+            val woken = a11y(enableOnDemand = true)
+            return GuardA11yResolution(
+                svc = woken,
+                guardBlind = (woken == null),
+                topPackage = topPkg,
+                wokenForHighRisk = (woken != null)
+            )
+        }
+        return GuardA11yResolution(null, guardBlind = true, topPackage = topPkg, wokenForHighRisk = false)
+    }
+
+    private fun attachGuardTelemetry(out: JSONObject, guardRes: GuardA11yResolution) {
+        if (guardRes.guardBlind) {
+            out.put("guard_blind", true)
+            guardRes.topPackage?.let { out.put("top_package", it) }
+        }
+        if (guardRes.wokenForHighRisk) {
+            out.put("guard_woken_a11y", true)
+        }
+    }
+
     private fun settleAfterAction(
         svc: ForgeDockAccessibilityService?,
         beforeHash: String?,
         actionUptimeMs: Long,
         settleMs: Int,
-        skipSettle: Boolean
+        skipSettle: Boolean,
+        displayId: Int = 0
     ): SettleOutcome {
-        if (skipSettle || settleMs <= 0 || svc == null || beforeHash.isNullOrEmpty()) {
+        if (skipSettle || settleMs <= 0 || svc == null || beforeHash.isNullOrEmpty() || beforeHash == "empty") {
             return SettleOutcome(
                 skipped = true,
                 effectVerified = null,
@@ -566,7 +861,7 @@ class AndroidToolExecutor(private val context: Context) {
                 elapsedMs = 0L
             )
         }
-        val (w, h) = screenSize()
+        val (w, h) = screenSizeForDisplay(displayId)
         val started = SystemClock.uptimeMillis()
         val deadline = started + settleMs.coerceIn(50, 1500).toLong()
         var eventSeen = false
@@ -580,7 +875,7 @@ class AndroidToolExecutor(private val context: Context) {
             if (ForgeDockAccessibilityService.lastA11yEventUptimeMs() >= actionUptimeMs) {
                 eventSeen = true
             }
-            val curHash = svc.computeStableFrameHash(w, h)
+            val curHash = svc.computeStableFrameHash(w, h, displayId)
             if (curHash != beforeHash) {
                 hashChanged = true
                 break
@@ -588,7 +883,7 @@ class AndroidToolExecutor(private val context: Context) {
             if (eventSeen) {
                 val extra = minOf(70L, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
                 if (extra > 0L) Thread.sleep(extra)
-                val settledHash = svc.computeStableFrameHash(w, h)
+                val settledHash = svc.computeStableFrameHash(w, h, displayId)
                 if (settledHash != beforeHash) {
                     hashChanged = true
                 }
@@ -626,12 +921,14 @@ class AndroidToolExecutor(private val context: Context) {
         val holdMs = if (durationMs >= 300) durationMs else 600
         val displayId = resolveDisplayId(args)
         ensureScreenReady(displayId, allowUnlock = true)
-        val (px, py) = toPixel(x, y)
-        val (w, h) = screenSize()
-        val activeA11y = if (displayId == 0) a11y(enableOnDemand = false) else null
+        val (px, py) = toPixel(x, y, displayId)
+        val (w, h) = screenSizeForDisplay(displayId)
+        val szEngine = shizuku()
+        val guardRes = resolveGuardA11y(displayId, forceWake = (szEngine == null))
+        val activeA11y = guardRes.svc
 
         if (activeA11y != null) {
-            val hit = activeA11y.hitTestNode(px, py, w, h)
+            val hit = activeA11y.hitTestNode(px, py, w, h, displayId)
             val targetCtx = SensitiveScreenGuard.TargetContext(
                 selfText = hit?.selfText.orEmpty(),
                 selfDesc = hit?.selfDesc.orEmpty(),
@@ -639,17 +936,21 @@ class AndroidToolExecutor(private val context: Context) {
                 isPassword = hit?.isPassword ?: false,
                 targetSummary = hit?.selfText?.ifBlank { hit.selfDesc }.orEmpty().ifBlank { "click_at(${x.toInt()},${y.toInt()})" }
             )
-            SensitiveScreenGuard.checkOrThrow(activeA11y, w, h, args, targetCtx, isLockscreen = isDeviceLocked())
+            SensitiveScreenGuard.checkOrThrow(
+                activeA11y, w, h, args, targetCtx,
+                isLockscreen = (displayId == 0 && isDeviceLocked()),
+                displayId = displayId
+            )
         }
 
-        val skipSettle = args.optBoolean("skip_settle", false) || isLongPress || displayId != 0
+        val skipSettle = args.optBoolean("skip_settle", false) || isLongPress
         val settleMs = args.optInt("settle_ms", 450).coerceIn(0, 1500)
         val beforeHash = if (!skipSettle && settleMs > 0 && activeA11y != null) {
-            activeA11y.computeStableFrameHash(w, h)
+            activeA11y.computeStableFrameHash(w, h, displayId).takeIf { it != "empty" }
         } else null
         val actionUptimeMs = SystemClock.uptimeMillis()
 
-        val engine = shizuku()?.let { sz ->
+        val engine = szEngine?.let { sz ->
             val ok = if (isLongPress) {
                 sz.injectLongPress(px, py, holdMs, displayId)
             } else {
@@ -657,7 +958,10 @@ class AndroidToolExecutor(private val context: Context) {
             }
             if (!ok) throw IllegalStateException("Shizuku tap/long-press failed")
             "shizuku"
-        } ?: a11y(enableOnDemand = true)?.let { svc ->
+        } ?: activeA11y?.let { svc ->
+            if (displayId > 0) {
+                throw IllegalStateException("Virtual display #$displayId touch injection requires Shizuku engine")
+            }
             val ok = if (isLongPress) {
                 svc.swipePixel(px, py, px, py, holdMs)
             } else {
@@ -667,7 +971,7 @@ class AndroidToolExecutor(private val context: Context) {
             "accessibility"
         } ?: throw IllegalStateException("No control engine active")
 
-        val settle = settleAfterAction(activeA11y, beforeHash, actionUptimeMs, settleMs, skipSettle)
+        val settle = settleAfterAction(activeA11y, beforeHash, actionUptimeMs, settleMs, skipSettle, displayId)
 
         val res = JSONObject().apply {
             put("ok", true)
@@ -675,9 +979,10 @@ class AndroidToolExecutor(private val context: Context) {
             put("engine", engine)
             put("display_id", displayId)
             put("pixel", JSONArray().put(px.toInt()).put(py.toInt()))
+            attachGuardTelemetry(this, guardRes)
             attachSettleFields(this, settle)
         }
-        return maybeAttachPostScreenshot(res, args, 400)
+        return maybeAttachPostScreenshot(res, args, 400, overrideDisplayId = displayId)
     }
 
     private fun execClickRef(args: JSONObject): String {
@@ -685,7 +990,9 @@ class AndroidToolExecutor(private val context: Context) {
         val svc = a11y(enableOnDemand = true)
             ?: throw IllegalStateException("desktop_click(ref_id) requires Accessibility snapshot; use desktop_click_at(x,y) in Shizuku Stealth mode")
         val cached = svc.getCachedRef(refId) ?: throw IllegalArgumentException("Unknown or stale ref_id: $refId")
-        val (w, h) = screenSize()
+        val displayId = cached.displayId
+        ensureScreenReady(displayId, allowUnlock = true)
+        val (w, h) = screenSizeForDisplay(displayId)
         val info = svc.inspectRef(refId, w, h)
         val targetCtx = SensitiveScreenGuard.TargetContext(
             selfText = info?.selfText.orEmpty().ifBlank { cached.text },
@@ -694,7 +1001,11 @@ class AndroidToolExecutor(private val context: Context) {
             isPassword = info?.isPassword ?: false,
             targetSummary = info?.selfText?.ifBlank { info.selfDesc }.orEmpty().ifBlank { cached.text.ifBlank { refId } }
         )
-        SensitiveScreenGuard.checkOrThrow(svc, w, h, args, targetCtx, isLockscreen = isDeviceLocked())
+        SensitiveScreenGuard.checkOrThrow(
+            svc, w, h, args, targetCtx,
+            isLockscreen = (displayId == 0 && isDeviceLocked()),
+            displayId = displayId
+        )
 
         val bounds = info?.bounds ?: cached.bounds
         val px = bounds.centerX().toFloat()
@@ -702,24 +1013,33 @@ class AndroidToolExecutor(private val context: Context) {
 
         val skipSettle = args.optBoolean("skip_settle", false)
         val settleMs = args.optInt("settle_ms", 450).coerceIn(0, 1500)
-        val beforeHash = if (!skipSettle && settleMs > 0) svc.computeStableFrameHash(w, h) else null
+        val beforeHash = if (!skipSettle && settleMs > 0) svc.computeStableFrameHash(w, h, displayId) else null
         val actionUptimeMs = SystemClock.uptimeMillis()
 
         val engine = shizuku()?.let { sz ->
-            sz.injectTapDisplay(px, py, 1, 0)
+            if (!sz.injectTapDisplay(px, py, 1, displayId)) {
+                throw IllegalStateException("Shizuku tap on $refId (display=$displayId) failed")
+            }
             "shizuku"
         } ?: run {
-            if (!svc.clickAtPixel(px, py, 1)) throw IllegalStateException("Tap on $refId failed")
-            "accessibility"
+            if (displayId > 0) {
+                if (!svc.performActionClickRef(refId)) {
+                    throw IllegalStateException("Virtual display #$displayId click on $refId requires Shizuku or clickable node")
+                }
+                "accessibility_action"
+            } else {
+                if (!svc.clickAtPixel(px, py, 1)) throw IllegalStateException("Tap on $refId failed")
+                "accessibility"
+            }
         }
 
-        var settle = settleAfterAction(svc, beforeHash, actionUptimeMs, settleMs, skipSettle)
+        var settle = settleAfterAction(svc, beforeHash, actionUptimeMs, settleMs, skipSettle, displayId)
         var fallbackUsed: String? = null
-        if (!settle.skipped && settle.effectVerified == false && !settle.eventSeen && info?.inWebView != true) {
+        if (!settle.skipped && settle.effectVerified == false && !settle.eventSeen && info?.inWebView != true && engine != "accessibility_action") {
             val fbUptime = SystemClock.uptimeMillis()
             if (svc.performActionClickRef(refId)) {
                 fallbackUsed = "a11y_action_click"
-                settle = settleAfterAction(svc, beforeHash, fbUptime, settleMs.coerceAtMost(350), false)
+                settle = settleAfterAction(svc, beforeHash, fbUptime, settleMs.coerceAtMost(350), false, displayId)
             }
         }
 
@@ -727,11 +1047,12 @@ class AndroidToolExecutor(private val context: Context) {
             put("ok", true)
             put("action", "click")
             put("ref_id", refId)
+            put("display_id", displayId)
             put("engine", engine)
             if (fallbackUsed != null) put("fallback_used", fallbackUsed)
             attachSettleFields(this, settle)
         }
-        return maybeAttachPostScreenshot(res, args, 350)
+        return maybeAttachPostScreenshot(res, args, 350, overrideDisplayId = displayId)
     }
 
     private fun execScrollAt(args: JSONObject): String {
@@ -770,8 +1091,8 @@ class AndroidToolExecutor(private val context: Context) {
         val displayId = resolveDisplayId(args)
         ensureScreenReady(displayId, allowUnlock = true)
 
-        val (w, _) = screenSize()
-        val (cx, cy) = toPixel(cxNorm, cyNorm)
+        val (w, _) = screenSizeForDisplay(displayId)
+        val (cx, cy) = toPixel(cxNorm, cyNorm, displayId)
         val startPx = ((startNorm / 1000.0) * w).toFloat()
         val endPx = ((endNorm / 1000.0) * w).toFloat()
 
@@ -785,7 +1106,7 @@ class AndroidToolExecutor(private val context: Context) {
             put("engine", "shizuku")
             put("display_id", displayId)
         }
-        return maybeAttachPostScreenshot(res, args, 350)
+        return maybeAttachPostScreenshot(res, args, 350, overrideDisplayId = displayId)
     }
 
     private fun performSwipe(
@@ -799,14 +1120,17 @@ class AndroidToolExecutor(private val context: Context) {
     ): String {
         val displayId = resolveDisplayId(args)
         ensureScreenReady(displayId, allowUnlock = true)
-        val (px1, py1) = toPixel(x1, y1)
-        val (px2, py2) = toPixel(x2, y2)
+        val (px1, py1) = toPixel(x1, y1, displayId)
+        val (px2, py2) = toPixel(x2, y2, displayId)
         val engine = shizuku()?.let { sz ->
             if (!sz.injectSwipeHuman(px1, py1, px2, py2, durationMs, holdMs, displayId)) {
                 throw IllegalStateException("Shizuku swipe failed")
             }
             "shizuku"
         } ?: a11y(enableOnDemand = true)?.let { svc ->
+            if (displayId > 0) {
+                throw IllegalStateException("Virtual display #$displayId swipe requires Shizuku engine")
+            }
             if (!svc.swipePixel(px1, py1, px2, py2, durationMs)) {
                 throw IllegalStateException("Accessibility swipe failed")
             }
@@ -819,71 +1143,94 @@ class AndroidToolExecutor(private val context: Context) {
             put("engine", engine)
             put("display_id", displayId)
         }
-        return maybeAttachPostScreenshot(res, args, 350)
+        return maybeAttachPostScreenshot(res, args, 350, overrideDisplayId = displayId)
     }
 
     private fun execInputText(args: JSONObject): String {
         val text = args.optString("text", "")
         val refId = args.optString("ref_id", "").ifBlank { null }
-        val displayId = resolveDisplayId(args)
-        ensureScreenReady(displayId, allowUnlock = true)
+        var displayId = resolveDisplayId(args)
         val hasCoords = args.has("x") && args.has("y")
-        if (displayId == 0) {
-            val guardA11y = a11y(enableOnDemand = false)
-            if (guardA11y != null) {
-                val (gw, gh) = screenSize()
-                val targetInfo = when {
-                    refId != null -> guardA11y.inspectRef(refId, gw, gh)
-                    hasCoords -> {
-                        val (tx, ty) = toPixel(args.optDouble("x"), args.optDouble("y"))
-                        guardA11y.hitTestNode(tx, ty, gw, gh)
-                    }
-                    else -> null
-                }
-                val isPwd = (targetInfo?.isPassword == true) || guardA11y.isFocusedNodePassword()
-                val targetCtx = SensitiveScreenGuard.TargetContext(
-                    selfText = targetInfo?.selfText.orEmpty(),
-                    selfDesc = targetInfo?.selfDesc.orEmpty(),
-                    rowText = targetInfo?.rowText.orEmpty(),
-                    isPassword = isPwd,
-                    targetSummary = targetInfo?.selfText?.ifBlank { targetInfo.selfDesc }.orEmpty().ifBlank { "input_text" }
-                )
-                SensitiveScreenGuard.checkOrThrow(guardA11y, gw, gh, args, targetCtx, isLockscreen = isDeviceLocked())
+        val szEngine = shizuku()
+        val guardRes = resolveGuardA11y(displayId, forceWake = (refId != null) || (szEngine == null))
+        val guardA11y = guardRes.svc
+
+        if (guardA11y != null && refId != null) {
+            guardA11y.getCachedRef(refId)?.let { cached ->
+                displayId = cached.displayId
             }
         }
+        ensureScreenReady(displayId, allowUnlock = true)
+
+        if (guardA11y != null) {
+            val (gw, gh) = screenSizeForDisplay(displayId)
+            val targetInfo = when {
+                refId != null -> guardA11y.inspectRef(refId, gw, gh)
+                hasCoords -> {
+                    val (tx, ty) = toPixel(args.optDouble("x"), args.optDouble("y"), displayId)
+                    guardA11y.hitTestNode(tx, ty, gw, gh, displayId)
+                }
+                else -> null
+            }
+            val isPwd = (targetInfo?.isPassword == true) || guardA11y.isFocusedNodePassword(displayId)
+            val targetCtx = SensitiveScreenGuard.TargetContext(
+                selfText = targetInfo?.selfText.orEmpty(),
+                selfDesc = targetInfo?.selfDesc.orEmpty(),
+                rowText = targetInfo?.rowText.orEmpty(),
+                isPassword = isPwd,
+                targetSummary = targetInfo?.selfText?.ifBlank { targetInfo.selfDesc }.orEmpty().ifBlank { "input_text" }
+            )
+            SensitiveScreenGuard.checkOrThrow(
+                guardA11y, gw, gh, args, targetCtx,
+                isLockscreen = (displayId == 0 && isDeviceLocked()),
+                displayId = displayId
+            )
+        }
+
         if (hasCoords) {
-            val (px, py) = toPixel(args.optDouble("x"), args.optDouble("y"))
-            shizuku()?.injectTapDisplay(px, py, 1, displayId) ?: a11y(enableOnDemand = true)?.clickAtPixel(px, py, 1)
+            val (px, py) = toPixel(args.optDouble("x"), args.optDouble("y"), displayId)
+            szEngine?.injectTapDisplay(px, py, 1, displayId)
+                ?: if (displayId == 0) guardA11y?.clickAtPixel(px, py, 1) else null
             Thread.sleep(150)
         }
 
-        // Prefer already-active Accessibility ACTION_SET_TEXT on main screen (zero clipboard touch)
-        val activeA11y = if (displayId == 0) a11y(enableOnDemand = false) else null
-        if (activeA11y != null && activeA11y.setTextOnFocusedOrRef(refId, text)) {
+        // Prefer active Accessibility ACTION_SET_TEXT (zero clipboard touch; works on VirtualDisplay via windowsOnAllDisplays)
+        if (guardA11y != null && guardA11y.setTextOnFocusedOrRef(refId, text, displayId)) {
             if (args.optBoolean("submit", false)) {
                 Thread.sleep(80)
-                shizuku()?.injectKeyEvent(KeyEvent.KEYCODE_ENTER)
+                szEngine?.injectKeyEventDisplay(KeyEvent.KEYCODE_ENTER, displayId)
             }
             val res = JSONObject().apply {
                 put("ok", true)
                 put("action", "input_text")
+                put("display_id", displayId)
                 put("engine", "accessibility_direct")
                 put("length", text.length)
+                attachGuardTelemetry(this, guardRes)
             }
-            return maybeAttachPostScreenshot(res, args, 350)
+            return maybeAttachPostScreenshot(res, args, 350, overrideDisplayId = displayId)
         }
 
         val isAsciiSimple = text.all { it.code in 32..126 && it != '\'' && it != '"' && it != '$' }
-        val engine = if (shizuku() != null) {
-            val sz = shizuku()!!
+        val engine = if (szEngine != null) {
             if (isAsciiSimple) {
-                sz.inputText(text)
+                if (displayId > 0) {
+                    val escaped = text.replace("\\", "\\\\").replace("'", "'\\''")
+                    val out = szEngine.execShell("input -d $displayId text '$escaped'", 8)
+                    if (!out.startsWith("EXIT_CODE:0")) {
+                        throw IllegalStateException("Shizuku virtual-display input text failed: ${out.take(120)}")
+                    }
+                } else {
+                    if (!szEngine.inputText(text)) {
+                        throw IllegalStateException("Shizuku input text failed")
+                    }
+                }
             } else {
                 // CJK-safe: preserve previous clipboard, paste via KEYCODE_PASTE, then restore
                 val prevClip = readClipboardOnMain()
                 setClipboardOnMain(text)
                 Thread.sleep(60)
-                sz.injectKeyEvent(KeyEvent.KEYCODE_PASTE)
+                szEngine.injectKeyEventDisplay(KeyEvent.KEYCODE_PASTE, displayId)
                 Thread.sleep(120)
                 if (prevClip.isNotEmpty() && prevClip != text) {
                     setClipboardOnMain(prevClip)
@@ -891,12 +1238,12 @@ class AndroidToolExecutor(private val context: Context) {
             }
             if (args.optBoolean("submit", false)) {
                 Thread.sleep(80)
-                sz.injectKeyEvent(KeyEvent.KEYCODE_ENTER)
+                szEngine.injectKeyEventDisplay(KeyEvent.KEYCODE_ENTER, displayId)
             }
             "shizuku"
         } else {
-            val svc = a11y(enableOnDemand = true) ?: throw IllegalStateException("No control engine active")
-            if (!svc.setTextOnFocusedOrRef(refId, text)) {
+            val svc = guardA11y ?: throw IllegalStateException("No control engine active")
+            if (!svc.setTextOnFocusedOrRef(refId, text, displayId)) {
                 setClipboardOnMain(text)
                 throw IllegalStateException("Could not set text directly; copied to clipboard instead")
             }
@@ -906,10 +1253,12 @@ class AndroidToolExecutor(private val context: Context) {
         val res = JSONObject().apply {
             put("ok", true)
             put("action", "input_text")
+            put("display_id", displayId)
             put("engine", engine)
             put("length", text.length)
+            attachGuardTelemetry(this, guardRes)
         }
-        return maybeAttachPostScreenshot(res, args, 350)
+        return maybeAttachPostScreenshot(res, args, 350, overrideDisplayId = displayId)
     }
 
     private fun execPress(args: JSONObject): String {
@@ -920,6 +1269,10 @@ class AndroidToolExecutor(private val context: Context) {
         if (lower == "close_virtual_display") {
             val released = releaseVirtualDisplay()
             return JSONObject().put("ok", true).put("action", "close_virtual_display").put("released", released).toString()
+        }
+        if (lower == "unmute_virtual_apps") {
+            val restored = restoreMutedVirtualPackages()
+            return JSONObject().put("ok", true).put("action", "unmute_virtual_apps").put("restored", restored).toString()
         }
         if (lower == "wake") {
             val sz = shizuku() ?: throw IllegalStateException("Wake requires Shizuku engine")
@@ -948,11 +1301,15 @@ class AndroidToolExecutor(private val context: Context) {
             else -> KeyEvent.keyCodeFromString("KEYCODE_${combo.uppercase()}")
         }
 
+        val displayId = resolveDisplayId(args)
         val engine = shizuku()?.let { sz ->
             if (keyCode == KeyEvent.KEYCODE_UNKNOWN) throw IllegalArgumentException("Unknown key combo: $combo")
-            sz.injectKeyEvent(keyCode)
+            sz.injectKeyEventDisplay(keyCode, displayId)
             "shizuku"
         } ?: a11y(enableOnDemand = true)?.let { svc ->
+            if (displayId > 0) {
+                throw IllegalStateException("Virtual display #$displayId key press requires Shizuku engine")
+            }
             val global = when (lower) {
                 "back", "escape", "esc" -> AccessibilityService.GLOBAL_ACTION_BACK
                 "home", "meta", "super" -> AccessibilityService.GLOBAL_ACTION_HOME
@@ -970,9 +1327,10 @@ class AndroidToolExecutor(private val context: Context) {
             put("ok", true)
             put("action", "press")
             put("combo", combo)
+            put("display_id", displayId)
             put("engine", engine)
         }
-        return maybeAttachPostScreenshot(res, args, 300)
+        return maybeAttachPostScreenshot(res, args, 300, overrideDisplayId = displayId)
     }
 
     private fun execClickText(args: JSONObject): JSONObject {
@@ -991,10 +1349,12 @@ class AndroidToolExecutor(private val context: Context) {
         val count = args.optInt("count", 1).coerceIn(1, 3)
         val timeoutMs = args.optInt("timeout_ms", 2000).coerceIn(100, 15000)
 
-        ensureScreenReady(0, allowUnlock = true)
-        val (w, h) = screenSize()
+        val requestedDisplayId = resolveDisplayId(args)
         val svc = a11y(enableOnDemand = true)
             ?: throw IllegalStateException("click_text requires Accessibility Service")
+        val displayId = rootRef?.let { svc.getCachedRef(it)?.displayId } ?: requestedDisplayId
+        ensureScreenReady(displayId, allowUnlock = true)
+        val (w, h) = screenSizeForDisplay(displayId)
 
         val started = SystemClock.uptimeMillis()
         val deadline = started + timeoutMs.toLong()
@@ -1012,7 +1372,8 @@ class AndroidToolExecutor(private val context: Context) {
                 exact = exact,
                 rootRef = rootRef,
                 nth = nth,
-                visibleOnly = visibleOnly
+                visibleOnly = visibleOnly,
+                displayId = displayId
             )
             if (resolved != null) break
             val remaining = deadline - SystemClock.uptimeMillis()
@@ -1035,7 +1396,9 @@ class AndroidToolExecutor(private val context: Context) {
             throw IllegalStateException("click_text timed out: text='${text.orEmpty()}', near_text='${nearText.orEmpty()}'")
         }
 
-        val info = svc.inspectRef(resolved.refId, w, h)
+        val targetDisplayId = resolved.displayId
+        val (tw, th) = if (targetDisplayId != displayId) screenSizeForDisplay(targetDisplayId) else Pair(w, h)
+        val info = svc.inspectRef(resolved.refId, tw, th)
         val targetCtx = SensitiveScreenGuard.TargetContext(
             selfText = info?.selfText.orEmpty().ifBlank { resolved.label },
             selfDesc = info?.selfDesc.orEmpty(),
@@ -1043,34 +1406,45 @@ class AndroidToolExecutor(private val context: Context) {
             isPassword = info?.isPassword ?: false,
             targetSummary = resolved.label.ifBlank { info?.selfText.orEmpty() }
         )
-        SensitiveScreenGuard.checkOrThrow(svc, w, h, args, targetCtx, isLockscreen = isDeviceLocked())
+        SensitiveScreenGuard.checkOrThrow(
+            svc, tw, th, args, targetCtx,
+            isLockscreen = (targetDisplayId == 0 && isDeviceLocked()),
+            displayId = targetDisplayId
+        )
 
         val skipSettle = args.optBoolean("skip_settle", false)
         val settleMs = args.optInt("settle_ms", 450).coerceIn(0, 1500)
-        val beforeHash = if (!skipSettle && settleMs > 0) svc.computeStableFrameHash(w, h) else null
+        val beforeHash = if (!skipSettle && settleMs > 0) svc.computeStableFrameHash(tw, th, targetDisplayId) else null
         val actionUptimeMs = SystemClock.uptimeMillis()
 
         val px = resolved.bounds.centerX().toFloat()
         val py = resolved.bounds.centerY().toFloat()
         val engine = shizuku()?.let { sz ->
-            if (!sz.injectTapDisplay(px, py, count, 0)) {
+            if (!sz.injectTapDisplay(px, py, count, targetDisplayId)) {
                 throw IllegalStateException("Shizuku tap failed for click_text(${resolved.label})")
             }
             "shizuku"
         } ?: run {
-            if (!svc.clickAtPixel(px, py, count)) {
-                throw IllegalStateException("Accessibility tap failed for click_text(${resolved.label})")
+            if (targetDisplayId > 0) {
+                if (!svc.performActionClickRef(resolved.refId)) {
+                    throw IllegalStateException("Virtual display #$targetDisplayId click_text(${resolved.label}) requires Shizuku or clickable node")
+                }
+                "accessibility_action"
+            } else {
+                if (!svc.clickAtPixel(px, py, count)) {
+                    throw IllegalStateException("Accessibility tap failed for click_text(${resolved.label})")
+                }
+                "accessibility"
             }
-            "accessibility"
         }
 
-        var settle = settleAfterAction(svc, beforeHash, actionUptimeMs, settleMs, skipSettle)
+        var settle = settleAfterAction(svc, beforeHash, actionUptimeMs, settleMs, skipSettle, targetDisplayId)
         var fallbackUsed: String? = null
-        if (!settle.skipped && settle.effectVerified == false && !settle.eventSeen && count == 1 && info?.inWebView != true) {
+        if (!settle.skipped && settle.effectVerified == false && !settle.eventSeen && count == 1 && info?.inWebView != true && engine != "accessibility_action") {
             val fbUptime = SystemClock.uptimeMillis()
             if (svc.performActionClickRef(resolved.refId)) {
                 fallbackUsed = "a11y_action_click"
-                settle = settleAfterAction(svc, beforeHash, fbUptime, settleMs.coerceAtMost(350), false)
+                settle = settleAfterAction(svc, beforeHash, fbUptime, settleMs.coerceAtMost(350), false, targetDisplayId)
             }
         }
 
@@ -1079,6 +1453,7 @@ class AndroidToolExecutor(private val context: Context) {
             put("action", "click_text")
             put("matched", true)
             put("ref_id", resolved.refId)
+            put("display_id", targetDisplayId)
             if (resolved.label.isNotEmpty()) put("label", resolved.label)
             if (resolved.rowText.isNotEmpty()) put("row_text", resolved.rowText)
             put("center_1000", JSONArray().put(resolved.centerNormX).put(resolved.centerNormY))
@@ -1163,19 +1538,42 @@ class AndroidToolExecutor(private val context: Context) {
             }.toString()
         }
 
+        // Thermal circuit breaker: refuse heavy batch automation at SEVERE or higher
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val (thermalCode, thermalName) = currentThermalInfo()
+            if (thermalCode >= PowerManager.THERMAL_STATUS_SEVERE) {
+                val battIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val tempC = readBatteryTempC(battIntent)
+                val tempNote = tempC?.let { ", battery_temp_c=$it" }.orEmpty()
+                throw IllegalStateException(
+                    "THERMAL_THROTTLE_BLOCKED: device thermal_status=$thermalName (code=$thermalCode$tempNote); desktop_batch refused to prevent overheating"
+                )
+            }
+        }
+
         val completed = JSONArray()
         val stepResults = JSONArray()
         val started = System.currentTimeMillis()
         val parentApprovedHash = args.optString(SensitiveScreenGuard.APPROVED_HASH_KEY, "").trim()
+        val hasResumeStep = args.has(SensitiveScreenGuard.RESUME_STEP_KEY)
+        val resumeFromStep = args.optInt(SensitiveScreenGuard.RESUME_STEP_KEY, 0).coerceIn(0, count)
         val hasParentSettleMs = args.has("settle_ms")
         val parentSettleMs = args.optInt("settle_ms", 450)
         val hasParentSkipSettle = args.has("skip_settle")
         val parentSkipSettle = args.optBoolean("skip_settle", false)
+        val hasParentScreen = args.has("screen")
+        val parentScreen = args.optInt("screen", 0)
+        val hasParentVirtualDisplay = args.has("virtual_display")
+        val parentVirtualDisplay = args.optBoolean("virtual_display", false)
 
-        for (i in 0 until count) {
+        for (i in resumeFromStep until count) {
             val rawStep = steps.getJSONObject(i)
             val step = JSONObject(rawStep.toString())
-            if (parentApprovedHash.isNotEmpty() && !step.has(SensitiveScreenGuard.APPROVED_HASH_KEY)) {
+            // Never trust caller-supplied guard tokens nested inside batch steps
+            step.remove(SensitiveScreenGuard.APPROVED_HASH_KEY)
+            step.remove(SensitiveScreenGuard.RESUME_STEP_KEY)
+            val allowApprovedHash = parentApprovedHash.isNotEmpty() && (!hasResumeStep || i == resumeFromStep)
+            if (allowApprovedHash) {
                 step.put(SensitiveScreenGuard.APPROVED_HASH_KEY, parentApprovedHash)
             }
             if (hasParentSettleMs && !step.has("settle_ms")) {
@@ -1184,90 +1582,133 @@ class AndroidToolExecutor(private val context: Context) {
             if (hasParentSkipSettle && !step.has("skip_settle")) {
                 step.put("skip_settle", parentSkipSettle)
             }
+            if (hasParentScreen && !step.has("screen")) {
+                step.put("screen", parentScreen)
+            }
+            if (hasParentVirtualDisplay && !step.has("virtual_display")) {
+                step.put("virtual_display", parentVirtualDisplay)
+            }
             val action = step.optString("action", "")
             val stepOut = JSONObject().apply {
                 put("index", i)
                 put("action", action)
                 put("status", "ok")
             }
-            when (action) {
-                "click" -> {
-                    val c = JSONObject(execClickRef(step))
-                    if (c.has("effect_verified")) stepOut.put("effect_verified", c.optBoolean("effect_verified"))
-                    if (c.has("fallback_used")) stepOut.put("fallback_used", c.optString("fallback_used"))
-                    if (c.has("settle_ms_elapsed")) stepOut.put("settle_ms_elapsed", c.optLong("settle_ms_elapsed"))
-                }
-                "click_text" -> {
-                    val ct = execClickText(step)
-                    stepOut.put("status", if (ct.optBoolean("skipped", false)) "skipped" else "ok")
-                    stepOut.put("matched", ct.optBoolean("matched", false))
-                    if (ct.has("label")) stepOut.put("label", ct.optString("label"))
-                    if (ct.has("row_text")) stepOut.put("row_text", ct.optString("row_text"))
-                    if (ct.has("center_1000")) stepOut.put("center_1000", ct.optJSONArray("center_1000"))
-                    if (ct.has("effect_verified")) stepOut.put("effect_verified", ct.optBoolean("effect_verified"))
-                    if (ct.has("fallback_used")) stepOut.put("fallback_used", ct.optString("fallback_used"))
-                    if (ct.has("settle_ms_elapsed")) stepOut.put("settle_ms_elapsed", ct.optLong("settle_ms_elapsed"))
-                    stepOut.put("elapsed_ms", ct.optLong("elapsed_ms", 0L))
-                }
-                "click_at" -> {
-                    val ca = JSONObject(execClickAt(step))
-                    if (ca.has("effect_verified")) stepOut.put("effect_verified", ca.optBoolean("effect_verified"))
-                    if (ca.has("settle_ms_elapsed")) stepOut.put("settle_ms_elapsed", ca.optLong("settle_ms_elapsed"))
-                }
-                "scroll_at" -> execScrollAt(step)
-                "drag", "swipe" -> execDrag(step)
-                "pinch" -> execPinch(step)
-                "type", "input_paste" -> execInputText(step)
-                "press" -> execPress(step)
-                "wait" -> {
-                    val ms = step.optLong("ms", 300L).coerceIn(0L, 15000L)
-                    Thread.sleep(ms)
-                    stepOut.put("ms", ms)
-                }
-                "open_app", "focus_window" -> {
-                    val target = step.optString("app", "").ifBlank {
-                        step.optString("target", "").ifBlank {
-                            args.optString("app", "").ifBlank { args.optString("target", "") }
+            try {
+                when (action) {
+                    "click" -> {
+                        val c = JSONObject(execClickRef(step))
+                        if (c.has("effect_verified")) stepOut.put("effect_verified", c.optBoolean("effect_verified"))
+                        if (c.has("fallback_used")) stepOut.put("fallback_used", c.optString("fallback_used"))
+                        if (c.has("settle_ms_elapsed")) stepOut.put("settle_ms_elapsed", c.optLong("settle_ms_elapsed"))
+                    }
+                    "click_text" -> {
+                        val ct = execClickText(step)
+                        stepOut.put("status", if (ct.optBoolean("skipped", false)) "skipped" else "ok")
+                        stepOut.put("matched", ct.optBoolean("matched", false))
+                        if (ct.has("label")) stepOut.put("label", ct.optString("label"))
+                        if (ct.has("row_text")) stepOut.put("row_text", ct.optString("row_text"))
+                        if (ct.has("center_1000")) stepOut.put("center_1000", ct.optJSONArray("center_1000"))
+                        if (ct.has("effect_verified")) stepOut.put("effect_verified", ct.optBoolean("effect_verified"))
+                        if (ct.has("fallback_used")) stepOut.put("fallback_used", ct.optString("fallback_used"))
+                        if (ct.has("settle_ms_elapsed")) stepOut.put("settle_ms_elapsed", ct.optLong("settle_ms_elapsed"))
+                        stepOut.put("elapsed_ms", ct.optLong("elapsed_ms", 0L))
+                    }
+                    "click_at" -> {
+                        val ca = JSONObject(execClickAt(step))
+                        if (ca.has("effect_verified")) stepOut.put("effect_verified", ca.optBoolean("effect_verified"))
+                        if (ca.has("settle_ms_elapsed")) stepOut.put("settle_ms_elapsed", ca.optLong("settle_ms_elapsed"))
+                        if (ca.optBoolean("guard_blind", false)) stepOut.put("guard_blind", true)
+                    }
+                    "scroll_at" -> execScrollAt(step)
+                    "drag", "swipe" -> execDrag(step)
+                    "pinch" -> execPinch(step)
+                    "type", "input_paste" -> {
+                        val inp = JSONObject(execInputText(step))
+                        if (inp.optBoolean("guard_blind", false)) stepOut.put("guard_blind", true)
+                    }
+                    "press" -> execPress(step)
+                    "wait" -> {
+                        val ms = step.optLong("ms", 300L).coerceIn(0L, 15000L)
+                        Thread.sleep(ms)
+                        stepOut.put("ms", ms)
+                    }
+                    "open_app", "focus_window" -> {
+                        val target = step.optString("app", "").ifBlank {
+                            step.optString("target", "").ifBlank {
+                                args.optString("app", "").ifBlank { args.optString("target", "") }
+                            }
                         }
+                        val openArgs = JSONObject().put("target", target)
+                        if (step.has("screen")) openArgs.put("screen", step.optInt("screen"))
+                        if (step.has("virtual_display")) openArgs.put("virtual_display", step.optBoolean("virtual_display"))
+                        if (step.has("mute_audio")) openArgs.put("mute_audio", step.optBoolean("mute_audio"))
+                        val opened = JSONObject(execOpen(openArgs))
+                        stepOut.put("opened", opened.optString("opened", target))
+                        stepOut.put("engine", opened.optString("engine", ""))
+                        stepOut.put("display_id", opened.optInt("display_id", 0))
+                        if (opened.has("audio_muted")) stepOut.put("audio_muted", opened.optBoolean("audio_muted"))
                     }
-                    val openArgs = JSONObject().put("target", target)
-                    if (step.has("screen")) openArgs.put("screen", step.optInt("screen"))
-                    else if (args.has("screen")) openArgs.put("screen", args.optInt("screen"))
-                    if (step.has("virtual_display")) openArgs.put("virtual_display", step.optBoolean("virtual_display"))
-                    else if (args.has("virtual_display")) openArgs.put("virtual_display", args.optBoolean("virtual_display"))
-                    val opened = JSONObject(execOpen(openArgs))
-                    stepOut.put("opened", opened.optString("opened", target))
-                    stepOut.put("engine", opened.optString("engine", ""))
-                }
-                "expect_text" -> {
-                    val q = step.optString("text", "")
-                    val tmo = step.optInt("timeout_ms", 3000)
-                    val wRes = waitForCondition(untilText = q, untilGone = null, untilFrameChanged = null, timeoutMs = tmo, maxDepth = 10, returnSnapshot = false)
-                    if (!wRes.optBoolean("matched", false)) {
-                        throw IllegalStateException("step[$i] expect_text timed out: $q")
+                    "expect_text" -> {
+                        val q = step.optString("text", "")
+                        val tmo = step.optInt("timeout_ms", 3000)
+                        val wRes = waitForCondition(
+                            untilText = q,
+                            untilGone = null,
+                            untilFrameChanged = null,
+                            timeoutMs = tmo,
+                            maxDepth = 10,
+                            returnSnapshot = false,
+                            displayId = resolveDisplayId(step)
+                        )
+                        if (!wRes.optBoolean("matched", false)) {
+                            throw IllegalStateException("step[$i] expect_text timed out: $q")
+                        }
+                        stepOut.put("status", "matched")
+                        stepOut.put("text", q)
+                        stepOut.put("elapsed_ms", wRes.optLong("elapsed_ms", 0L))
                     }
-                    stepOut.put("status", "matched")
-                    stepOut.put("text", q)
-                    stepOut.put("elapsed_ms", wRes.optLong("elapsed_ms", 0L))
-                }
-                "expect_gone" -> {
-                    val q = step.optString("text", "")
-                    val tmo = step.optInt("timeout_ms", 3000)
-                    val wRes = waitForCondition(untilText = null, untilGone = q, untilFrameChanged = null, timeoutMs = tmo, maxDepth = 10, returnSnapshot = false)
-                    if (!wRes.optBoolean("matched", false)) {
-                        throw IllegalStateException("step[$i] expect_gone timed out: $q")
+                    "expect_gone" -> {
+                        val q = step.optString("text", "")
+                        val tmo = step.optInt("timeout_ms", 3000)
+                        val wRes = waitForCondition(
+                            untilText = null,
+                            untilGone = q,
+                            untilFrameChanged = null,
+                            timeoutMs = tmo,
+                            maxDepth = 10,
+                            returnSnapshot = false,
+                            displayId = resolveDisplayId(step)
+                        )
+                        if (!wRes.optBoolean("matched", false)) {
+                            throw IllegalStateException("step[$i] expect_gone timed out: $q")
+                        }
+                        stepOut.put("status", "matched")
+                        stepOut.put("text", q)
+                        stepOut.put("elapsed_ms", wRes.optLong("elapsed_ms", 0L))
                     }
-                    stepOut.put("status", "matched")
-                    stepOut.put("text", q)
-                    stepOut.put("elapsed_ms", wRes.optLong("elapsed_ms", 0L))
+                    else -> throw IllegalArgumentException("Unsupported batch action on Android: $action")
                 }
-                else -> throw IllegalArgumentException("Unsupported batch action on Android: $action")
+            } catch (e: IllegalStateException) {
+                val msg = e.message.orEmpty()
+                if (msg.startsWith(SensitiveScreenGuard.ERROR_PREFIX_BLOCKED)) {
+                    val rawJson = msg.removePrefix(SensitiveScreenGuard.ERROR_PREFIX_BLOCKED).trim()
+                    val enriched = runCatching { JSONObject(rawJson) }.getOrNull()
+                    if (enriched != null) {
+                        enriched.put("failed_step_index", i)
+                        enriched.put("completed_steps_count", completed.length())
+                        enriched.put("total_steps", count)
+                        throw IllegalStateException(SensitiveScreenGuard.ERROR_PREFIX_BLOCKED + enriched.toString())
+                    }
+                }
+                throw e
             }
             completed.put(action)
             stepResults.put(stepOut)
         }
         val res = JSONObject().apply {
             put("ok", true)
+            if (resumeFromStep > 0) put("resumed_from_step", resumeFromStep)
             put("completed_steps", completed)
             put("step_results", stepResults)
             put("elapsed_ms", System.currentTimeMillis() - started)
@@ -1295,10 +1736,28 @@ class AndroidToolExecutor(private val context: Context) {
     }
 
     private fun execCloseApp(args: JSONObject): String {
-        val pkg = args.optString("app", "").ifBlank { throw IllegalArgumentException("Missing package name in 'app'") }
-        val sz = shizuku() ?: throw IllegalStateException("Force-stopping apps requires Shizuku")
-        val out = sz.execShell("am force-stop $pkg", 5)
-        return JSONObject().put("ok", true).put("package", pkg).put("output", out).toString()
+        val raw = args.optString("app", "").ifBlank { throw IllegalArgumentException("Missing package name in 'app'") }
+        val pkg = resolvePackageByLabel(raw).replace(Regex("[^a-zA-Z0-9._]"), "")
+        if (pkg.isEmpty()) throw IllegalArgumentException("Invalid package name: $raw")
+        val sz = shizuku() ?: throw IllegalStateException("Closing/freezing apps requires Shizuku")
+        val freeze = args.optBoolean("freeze", false)
+        val (mode, out) = if (freeze) {
+            val freezeOut = sz.execShell("am freeze $pkg", 5)
+            if (freezeOut.startsWith("EXIT_CODE:0")) {
+                Pair("freeze", freezeOut)
+            } else {
+                Pair("set_inactive", sz.execShell("am set-inactive $pkg true", 5))
+            }
+        } else {
+            Pair("force_stop", sz.execShell("am force-stop $pkg", 5))
+        }
+        restoreMutedVirtualPackages(pkg)
+        return JSONObject()
+            .put("ok", true)
+            .put("package", pkg)
+            .put("mode", mode)
+            .put("output", out)
+            .toString()
     }
 
     private fun resolvePackageByLabel(labelOrPkg: String): String {
@@ -1329,15 +1788,27 @@ class AndroidToolExecutor(private val context: Context) {
         val resolved = if (isUri) rawTarget else resolvePackageByLabel(rawTarget)
 
         // 1. Prefer Shizuku `am start` to bypass Android 14 / MIUI Background Activity Launch (BAL)
-        shizuku()?.let { sz ->
-            if (sz.launchApp(resolved, displayId)) {
+        val szEngine = shizuku()
+        if (szEngine != null) {
+            val muteRequested = displayId > 0 && !isUri && args.optBoolean("mute_audio", true)
+            val muted = if (muteRequested) muteVirtualPackage(szEngine, resolved) else false
+            if (szEngine.launchApp(resolved, displayId)) {
                 return JSONObject()
                     .put("ok", true)
                     .put("opened", resolved)
                     .put("engine", "shizuku")
                     .put("display_id", displayId)
+                    .apply { if (displayId > 0 && !isUri) put("audio_muted", muted) }
                     .toString()
             }
+            if (muted) {
+                restoreMutedVirtualPackages(resolved)
+            }
+            if (displayId > 0) {
+                throw IllegalStateException("Failed to launch '$resolved' on virtual display #$displayId via Shizuku")
+            }
+        } else if (displayId > 0) {
+            throw IllegalStateException("Launching '$resolved' on virtual display #$displayId requires Shizuku engine")
         }
 
         // 2. Fallback to Context.startActivity

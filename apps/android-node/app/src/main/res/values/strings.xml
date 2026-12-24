@@ -1,4 +1,95 @@
 <resources>
     <string name="app_name">ForgeDock Node</string>
     <string name="a11y_description">Optional Accessibility engine for ForgeDock Android Node. Leave OFF if using Shizuku Stealth Mode.</string>
+
+    <!-- Header -->
+    <string name="title_main">ForgeDock Android Node</string>
+    <string name="subtitle_main">Dual-Engine Mesh Node (Shizuku Stealth + Accessibility)</string>
+    <string name="btn_switch_lang">中文</string>
+
+    <!-- Status Card -->
+    <string name="status_conn_default">Status: Disconnected</string>
+    <string name="status_conn_fmt">Status: %1$s</string>
+    <string name="status_shizuku_default">Shizuku (Stealth HW Input): Checking...</string>
+    <string name="status_shizuku_fmt">Shizuku (Stealth HW Input): %1$s</string>
+    <string name="status_a11y_default">Accessibility Service: OFF</string>
+    <string name="status_a11y_fmt">Accessibility Service: %1$s</string>
+    <string name="a11y_state_on">ON (Tree + Gesture Ready)</string>
+    <string name="a11y_state_off">OFF (Stealth-safe)</string>
+
+    <!-- Shizuku status -->
+    <string name="shizuku_not_running">Not running (start Shizuku app via Wireless Debugging)</string>
+    <string name="shizuku_need_auth">Running (tap Authorize Shizuku)</string>
+    <string name="shizuku_active_bound">Active &amp; Bound (UID 2000 HW Input Ready)</string>
+    <string name="shizuku_authorized_ondemand">Authorized (binds on demand)</string>
+
+    <!-- Connection states -->
+    <string name="conn_disconnected">Disconnected</string>
+    <string name="conn_error_empty">Error: Hub URL or Token empty</string>
+    <string name="conn_connecting">Connecting to %1$s...</string>
+    <string name="conn_connected">Connected (%1$s)</string>
+    <string name="conn_reconnecting">Reconnecting in %1$ds...</string>
+
+    <!-- Notification -->
+    <string name="notif_channel_name">ForgeDock Mesh Service</string>
+    <string name="notif_title">ForgeDock Android Node</string>
+    <string name="notif_connecting">Connecting to Hub...</string>
+    <string name="notif_connected">Connected: %1$s</string>
+    <string name="notif_reconnecting">Reconnecting...</string>
+
+    <!-- Hub Config -->
+    <string name="label_hub_url">Hub WebSocket URL</string>
+    <string name="hint_hub_url">wss://your-hub.example.com/ws/node</string>
+    <string name="label_node_id">Node ID</string>
+    <string name="hint_node_id">android-phone</string>
+    <string name="label_node_token">Node Token</string>
+    <string name="hint_node_token">Paste Hub node_token</string>
+
+    <!-- Engine Mode -->
+    <string name="label_engine_mode">Control Engine Mode</string>
+    <string name="mode_auto">Auto (Shizuku HW Input + Accessibility fallback)</string>
+    <string name="mode_shizuku">Shizuku Stealth ONLY (Keep Accessibility OFF)</string>
+    <string name="mode_a11y">Accessibility ONLY (No Shizuku required)</string>
+
+    <!-- Stealth & Auto-Unlock -->
+    <string name="section_stealth_unlock">Stealth &amp; Auto-Unlock (Local Encrypted)</string>
+    <string name="cb_ondemand_a11y">On-demand Accessibility (Auto-OFF after 60s idle)</string>
+    <string name="cb_auto_unlock">Auto wake &amp; unlock screen with saved PIN (Shizuku)</string>
+    <string name="hint_pin_empty">Enter lock screen PIN / password (stored locally)</string>
+    <string name="hint_pin_saved">PIN saved (encrypted) — enter new to replace</string>
+    <string name="btn_save_pin">Save PIN (Encrypted)</string>
+    <string name="btn_clear_pin">Clear PIN</string>
+    <string name="toast_pin_required">Please enter lock PIN/password first</string>
+    <string name="toast_pin_saved">Lock PIN saved (Keystore AES-GCM encrypted)</string>
+    <string name="toast_pin_encrypt_failed">Failed to encrypt PIN</string>
+    <string name="toast_pin_cleared">Saved PIN cleared</string>
+
+    <!-- Primary & Permission Actions -->
+    <string name="btn_connect">Connect to Hub</string>
+    <string name="btn_disconnect">Disconnect</string>
+    <string name="btn_auth_shizuku">Authorize Shizuku</string>
+    <string name="btn_a11y_settings">Accessibility Settings</string>
+    <string name="btn_battery_opt">Disable Battery Optimization (Keep Alive)</string>
+    <string name="btn_check_update">Check Update</string>
+    <string name="btn_check_update_ver">Check Update (v%1$s)</string>
+    <string name="btn_checking_github">Checking GitHub...</string>
+    <string name="btn_downloading_ver">Downloading v%1$s... %2$d%%</string>
+    <string name="btn_installing_ver">Installing v%1$s...</string>
+
+    <!-- Update Dialog & Toasts -->
+    <string name="toast_up_to_date">Already up to date (v%1$s)</string>
+    <string name="toast_update_check_failed">Update check failed: %1$s</string>
+    <string name="update_unknown_size">unknown size</string>
+    <string name="update_dialog_title">Update Available: v%1$s</string>
+    <string name="update_dialog_msg">Current: v%1$s\nLatest: v%2$s (%3$s)\n\n%4$s</string>
+    <string name="update_btn_github">Update (GitHub)</string>
+    <string name="update_btn_mirror">Mirror (CN)</string>
+    <string name="update_btn_later">Later</string>
+    <string name="toast_installing_shizuku">Installing v%1$s via Shizuku...</string>
+    <string name="toast_installer_opened">Installer opened for v%1$s</string>
+    <string name="toast_update_failed">Update failed: %1$s</string>
+
+    <!-- Logs -->
+    <string name="label_live_logs">Live Node Activity</string>
+    <string name="logs_ready">Ready.\n</string>
 </resources>

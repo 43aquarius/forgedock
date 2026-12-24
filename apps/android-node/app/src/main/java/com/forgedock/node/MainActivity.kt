@@ -14,7 +14,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.lifecycleScope
 import com.forgedock.node.a11y.ForgeDockAccessibilityService
 import com.forgedock.node.exec.AndroidToolExecutor
@@ -66,8 +68,9 @@ class MainActivity : AppCompatActivity() {
         rgEngineMode = findViewById(R.id.rgEngineMode)
         btnToggleConnect = findViewById(R.id.btnToggleConnect)
         btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
-        btnCheckUpdate.text = "Check Update (v${BuildConfig.VERSION_NAME})"
+        btnCheckUpdate.text = getString(R.string.btn_check_update_ver, BuildConfig.VERSION_NAME)
         btnCheckUpdate.setOnClickListener { checkForAppUpdate() }
+        findViewById<Button>(R.id.btnSwitchLang).setOnClickListener { toggleLanguage() }
 
         val cfg = NodeConfig.load(this)
         etHubUrl.setText(cfg.hubUrl)
@@ -91,7 +94,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnSavePin).setOnClickListener {
             val pin = etUnlockPin.text.toString().trim()
             if (pin.isEmpty()) {
-                Toast.makeText(this, "Please enter lock PIN/password first", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.toast_pin_required), Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             val ok = NodeConfig.saveUnlockPin(this, pin)
@@ -100,7 +103,7 @@ class MainActivity : AppCompatActivity() {
             refreshPinHint(ok)
             Toast.makeText(
                 this,
-                if (ok) "Lock PIN saved (Keystore AES-GCM encrypted)" else "Failed to encrypt PIN",
+                getString(if (ok) R.string.toast_pin_saved else R.string.toast_pin_encrypt_failed),
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -110,7 +113,7 @@ class MainActivity : AppCompatActivity() {
             etUnlockPin.setText("")
             AndroidToolExecutor.resetUnlockLockout()
             refreshPinHint(false)
-            Toast.makeText(this, "Saved PIN cleared", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_pin_cleared), Toast.LENGTH_SHORT).show()
         }
 
         btnToggleConnect.setOnClickListener {
@@ -144,13 +147,13 @@ class MainActivity : AppCompatActivity() {
         runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermListener) }
 
         lifecycleScope.launch {
-            MeshClientService.status.collectLatest { st ->
-                tvConnStatus.text = "Status: $st"
+            MeshClientService.connState.collectLatest { st ->
+                tvConnStatus.text = getString(R.string.status_conn_fmt, st.toLabel(this@MainActivity))
             }
         }
         lifecycleScope.launch {
             MeshClientService.running.collectLatest { isRun ->
-                btnToggleConnect.text = if (isRun) "Disconnect" else "Connect to Hub"
+                btnToggleConnect.text = getString(if (isRun) R.string.btn_disconnect else R.string.btn_connect)
             }
         }
         lifecycleScope.launch {
@@ -174,12 +177,23 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun refreshPinHint(hasPin: Boolean) {
-        etUnlockPin.hint = if (hasPin) {
-            "PIN saved (encrypted) — enter new to replace"
+    private fun isChineseLocale(): Boolean {
+        val appLocales = AppCompatDelegate.getApplicationLocales()
+        val lang = if (!appLocales.isEmpty) {
+            appLocales[0]?.language
         } else {
-            "Enter lock screen PIN / password (stored locally)"
+            resources.configuration.locales[0]?.language
         }
+        return lang?.startsWith("zh", ignoreCase = true) == true
+    }
+
+    private fun toggleLanguage() {
+        val nextTag = if (isChineseLocale()) "en" else "zh-CN"
+        AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(nextTag))
+    }
+
+    private fun refreshPinHint(hasPin: Boolean) {
+        etUnlockPin.hint = getString(if (hasPin) R.string.hint_pin_saved else R.string.hint_pin_empty)
     }
 
     private fun saveCurrentSettings(savePin: Boolean) {
@@ -211,23 +225,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshEngineStatus() {
-        tvShizukuStatus.text = "Shizuku (Stealth HW Input): ${ShizukuManager.statusSummary()}"
+        tvShizukuStatus.text = getString(R.string.status_shizuku_fmt, ShizukuManager.statusSummary(this))
         val a11yOn = ForgeDockAccessibilityService.instance != null
-        tvA11yStatus.text = "Accessibility Service: ${if (a11yOn) "ON (Tree + Gesture Ready)" else "OFF (Stealth-safe)"}"
+        val a11yText = getString(if (a11yOn) R.string.a11y_state_on else R.string.a11y_state_off)
+        tvA11yStatus.text = getString(R.string.status_a11y_fmt, a11yText)
     }
 
     private fun checkForAppUpdate() {
         if (updateInProgress) return
         updateInProgress = true
         btnCheckUpdate.isEnabled = false
-        btnCheckUpdate.text = "Checking GitHub..."
+        btnCheckUpdate.text = getString(R.string.btn_checking_github)
         lifecycleScope.launch {
             try {
                 val info = withContext(Dispatchers.IO) { AppUpdater.checkLatestRelease() }
                 if (!info.hasUpdate) {
                     Toast.makeText(
                         this@MainActivity,
-                        "Already up to date (v${info.currentVersion})",
+                        getString(R.string.toast_up_to_date, info.currentVersion),
                         Toast.LENGTH_SHORT
                     ).show()
                     resetUpdateButton()
@@ -239,7 +254,7 @@ class MainActivity : AppCompatActivity() {
                 MeshClientService.appendLog("Update check failed: ${t.message}")
                 Toast.makeText(
                     this@MainActivity,
-                    "Update check failed: ${t.message}",
+                    getString(R.string.toast_update_check_failed, t.message ?: ""),
                     Toast.LENGTH_LONG
                 ).show()
                 resetUpdateButton()
@@ -251,19 +266,19 @@ class MainActivity : AppCompatActivity() {
         val sizeStr = if (info.apkSizeBytes > 0) {
             String.format("%.1f MB", info.apkSizeBytes / (1024.0 * 1024.0))
         } else {
-            "unknown size"
+            getString(R.string.update_unknown_size)
         }
         val notes = info.releaseNotes.take(800)
         AlertDialog.Builder(this)
-            .setTitle("Update Available: v${info.latestVersion}")
-            .setMessage("Current: v${info.currentVersion}\nLatest: v${info.latestVersion} ($sizeStr)\n\n$notes")
-            .setPositiveButton("Update (GitHub)") { _, _ ->
+            .setTitle(getString(R.string.update_dialog_title, info.latestVersion))
+            .setMessage(getString(R.string.update_dialog_msg, info.currentVersion, info.latestVersion, sizeStr, notes))
+            .setPositiveButton(getString(R.string.update_btn_github)) { _, _ ->
                 startDownloadAndInstall(info, preferMirror = false)
             }
-            .setNeutralButton("Mirror (CN)") { _, _ ->
+            .setNeutralButton(getString(R.string.update_btn_mirror)) { _, _ ->
                 startDownloadAndInstall(info, preferMirror = true)
             }
-            .setNegativeButton("Later", null)
+            .setNegativeButton(getString(R.string.update_btn_later), null)
             .show()
     }
 
@@ -271,30 +286,30 @@ class MainActivity : AppCompatActivity() {
         if (updateInProgress) return
         updateInProgress = true
         btnCheckUpdate.isEnabled = false
-        btnCheckUpdate.text = "Downloading v${info.latestVersion}... 0%"
+        btnCheckUpdate.text = getString(R.string.btn_downloading_ver, info.latestVersion, 0)
         lifecycleScope.launch {
             try {
                 val apkFile = withContext(Dispatchers.IO) {
                     AppUpdater.downloadApk(this@MainActivity, info, preferMirror) { pct ->
                         runOnUiThread {
-                            btnCheckUpdate.text = "Downloading v${info.latestVersion}... $pct%"
+                            btnCheckUpdate.text = getString(R.string.btn_downloading_ver, info.latestVersion, pct)
                         }
                     }
                 }
-                btnCheckUpdate.text = "Installing v${info.latestVersion}..."
+                btnCheckUpdate.text = getString(R.string.btn_installing_ver, info.latestVersion)
                 val silent = withContext(Dispatchers.IO) {
                     AppUpdater.installApk(this@MainActivity, apkFile)
                 }
                 Toast.makeText(
                     this@MainActivity,
-                    if (silent) "Installing v${info.latestVersion} via Shizuku..." else "Installer opened for v${info.latestVersion}",
+                    getString(if (silent) R.string.toast_installing_shizuku else R.string.toast_installer_opened, info.latestVersion),
                     Toast.LENGTH_LONG
                 ).show()
             } catch (t: Throwable) {
                 MeshClientService.appendLog("Update failed: ${t.message}")
                 Toast.makeText(
                     this@MainActivity,
-                    "Update failed: ${t.message}",
+                    getString(R.string.toast_update_failed, t.message ?: ""),
                     Toast.LENGTH_LONG
                 ).show()
             } finally {
@@ -306,6 +321,6 @@ class MainActivity : AppCompatActivity() {
     private fun resetUpdateButton() {
         updateInProgress = false
         btnCheckUpdate.isEnabled = true
-        btnCheckUpdate.text = "Check Update (v${BuildConfig.VERSION_NAME})"
+        btnCheckUpdate.text = getString(R.string.btn_check_update_ver, BuildConfig.VERSION_NAME)
     }
 }

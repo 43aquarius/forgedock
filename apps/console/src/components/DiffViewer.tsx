@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useI18n } from '../i18n';
 import type { NodeInfo } from '../types';
 
 interface DiffRow {
@@ -110,6 +111,7 @@ interface DiffViewerProps {
 }
 
 export const DiffViewer: React.FC<DiffViewerProps> = ({ nodes }) => {
+  const { t } = useI18n();
   const [selectedNode, setSelectedNode] = useState<string>('local');
   const [staged, setStaged] = useState(false);
   const [rawDiff, setRawDiff] = useState('');
@@ -161,7 +163,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({ nodes }) => {
           >
             {nodeOptions.map((n) => (
               <option key={n.id} value={n.id}>
-                Node: {n.id} {n.os ? `(${n.os})` : ''}
+                {t('nodePrefix', { id: n.id })} {n.os ? `(${n.os})` : ''}
               </option>
             ))}
           </select>
@@ -169,13 +171,13 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({ nodes }) => {
             className={`btn ${!staged ? 'btn-primary' : ''}`}
             onClick={() => setStaged(false)}
           >
-            Working Tree (Unstaged)
+            {t('workingTreeUnstaged')}
           </button>
           <button
             className={`btn ${staged ? 'btn-primary' : ''}`}
             onClick={() => setStaged(true)}
           >
-            Staged Changes
+            {t('stagedChanges')}
           </button>
         </div>
         <button
@@ -183,7 +185,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({ nodes }) => {
           onClick={() => fetchDiff(selectedNode, staged)}
           disabled={loading}
         >
-          {loading ? 'Refreshing...' : 'Refresh Diff'}
+          {loading ? t('refreshing') : t('refreshDiff')}
         </button>
       </div>
 
@@ -195,8 +197,10 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({ nodes }) => {
             <pre className="raw-status">{rawDiff}</pre>
           ) : (
             <span>
-              Workspace on <strong>{selectedNode}</strong> is clean — no{' '}
-              {staged ? 'staged' : 'unstaged'} diffs.
+              {t('workspaceClean', {
+                node: selectedNode,
+                scope: staged ? t('scopeStaged') : t('scopeUnstaged'),
+              })}
             </span>
           )}
         </div>
@@ -225,12 +229,12 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({ nodes }) => {
               <table className="diff-table">
                 <thead>
                   <tr>
-                    <th className="ln-col">Old</th>
+                    <th className="ln-col">{t('diffOldCol')}</th>
                     <th className="code-col">
-                      Before ({selectedNode}:{activeFile.path})
+                      {t('diffBeforeCol', { node: selectedNode, path: activeFile.path })}
                     </th>
-                    <th className="ln-col">New</th>
-                    <th className="code-col">After</th>
+                    <th className="ln-col">{t('diffNewCol')}</th>
+                    <th className="code-col">{t('diffAfterCol')}</th>
                   </tr>
                 </thead>
                 <tbody>

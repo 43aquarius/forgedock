@@ -917,21 +917,43 @@ async fn dispatch_tool(
     ) || fd_tools_desktop::is_desktop_tool(tool_name);
 
     let exec_res: anyhow::Result<String> = if target_node != "local" && is_remote_capable {
-        // Never trust caller-supplied guard approval tokens; strip before remote dispatch.
+        // Never trust caller-supplied guard approval tokens; strip top-level and per-step keys before dispatch.
         let mut sanitized_args = args.clone();
         if let Some(obj) = sanitized_args.as_object_mut() {
             obj.remove("__fd_guard_approved_hash");
+            obj.remove("__fd_guard_resume_step");
+            if let Some(steps) = obj.get_mut("steps").and_then(|v| v.as_array_mut()) {
+                for step in steps.iter_mut() {
+                    if let Some(step_obj) = step.as_object_mut() {
+                        step_obj.remove("__fd_guard_approved_hash");
+                        step_obj.remove("__fd_guard_resume_step");
+                    }
+                }
+            }
         }
-        let first_attempt = state
-            .nodes
-            .invoke_remote(target_node, session_id, tool_name, sanitized_args.clone())
-            .await
-            .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()));
 
-        match first_attempt {
-            Err(err) => {
-                let err_msg = err.to_string();
-                if let Some(pos) = err_msg.find("SENSITIVE_GUARD_BLOCKED:") {
+        const MAX_GUARD_APPROVALS: usize = 4;
+        let mut current_args = sanitized_args.clone();
+        let mut approval_rounds: usize = 0;
+        let mut last_approved_key: Option<(Option<u64>, String)> = None;
+
+        loop {
+            let attempt = state
+                .nodes
+                .invoke_remote(target_node, session_id, tool_name, current_args.clone())
+                .await
+                .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()));
+
+            match attempt {
+                Ok(ok) => break Ok(ok),
+                Err(err) => {
+                    let err_msg = err.to_string();
+                    let Some(pos) = err_msg.find("SENSITIVE_GUARD_BLOCKED:") else {
+                        break Err(err);
+                    };
+                    if approval_rounds >= MAX_GUARD_APPROVALS {
+                        break Err(err);
+                    }
                     let json_part = err_msg[pos + "SENSITIVE_GUARD_BLOCKED:".len()..].trim();
                     let parsed = serde_json::from_str::<Value>(json_part).ok();
                     let frame_hash = parsed
@@ -941,68 +963,74 @@ async fn dispatch_tool(
                         .unwrap_or("")
                         .to_string();
                     if frame_hash.is_empty() {
-                        Err(err)
-                    } else {
-                        let tier = parsed
-                            .as_ref()
-                            .and_then(|v| v.get("guard_tier"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("page");
-                        let matched_rule = parsed
-                            .as_ref()
-                            .and_then(|v| v.get("matched_rule"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("sensitive");
-                        let pkg = parsed
-                            .as_ref()
-                            .and_then(|v| v.get("package"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("unknown");
-                        let target_summary = parsed
-                            .as_ref()
-                            .and_then(|v| v.get("target_summary"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let approval_summary = format!(
-                            "[SENSITIVE GUARD:{tier}] rule={matched_rule} pkg={pkg} frame={frame_hash} target=\"{target_summary}\""
+                        break Err(err);
+                    }
+                    let failed_step_index = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("failed_step_index"))
+                        .and_then(|v| v.as_u64());
+                    let approval_key = (failed_step_index, frame_hash.clone());
+                    if last_approved_key.as_ref() == Some(&approval_key) {
+                        break Err(err);
+                    }
+                    let tier = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("guard_tier"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("page");
+                    let matched_rule = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("matched_rule"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("sensitive");
+                    let pkg = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("package"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown");
+                    let target_summary = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("target_summary"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let step_suffix = failed_step_index
+                        .map(|idx| format!(" step={idx}"))
+                        .unwrap_or_default();
+                    let approval_summary = format!(
+                        "[SENSITIVE GUARD:{tier}] rule={matched_rule} pkg={pkg} frame={frame_hash}{step_suffix} target=\"{target_summary}\""
+                    );
+                    if let Err(reject_err) = state
+                        .approvals
+                        .request_once(
+                            state,
+                            session_id,
+                            target_node,
+                            tool_name,
+                            &approval_summary,
+                        )
+                        .await
+                    {
+                        break Err(reject_err);
+                    }
+                    approval_rounds += 1;
+                    last_approved_key = Some(approval_key);
+                    current_args = sanitized_args.clone();
+                    if let Some(obj) = current_args.as_object_mut() {
+                        obj.insert(
+                            "__fd_guard_approved_hash".to_string(),
+                            Value::String(frame_hash),
                         );
-                        match state
-                            .approvals
-                            .request_once(
-                                state,
-                                session_id,
-                                target_node,
-                                tool_name,
-                                &approval_summary,
-                            )
-                            .await
-                        {
-                            Ok(()) => {
-                                let mut retry_args = sanitized_args;
-                                if let Some(obj) = retry_args.as_object_mut() {
-                                    obj.insert(
-                                        "__fd_guard_approved_hash".to_string(),
-                                        Value::String(frame_hash),
-                                    );
-                                }
-                                state
-                                    .nodes
-                                    .invoke_remote(target_node, session_id, tool_name, retry_args)
-                                    .await
-                                    .map(|v| {
-                                        v.as_str()
-                                            .map(|s| s.to_string())
-                                            .unwrap_or_else(|| v.to_string())
-                                    })
+                        if tool_name == "desktop_batch" {
+                            if let Some(idx) = failed_step_index {
+                                obj.insert(
+                                    "__fd_guard_resume_step".to_string(),
+                                    Value::Number(idx.into()),
+                                );
                             }
-                            Err(reject_err) => Err(reject_err),
                         }
                     }
-                } else {
-                    Err(err)
                 }
             }
-            Ok(ok) => Ok(ok),
         }
     } else if tool_name.starts_with("mcp__") {
         state

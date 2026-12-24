@@ -11,20 +11,42 @@
         android:orientation="vertical"
         android:padding="18dp">
 
-        <TextView
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="ForgeDock Android Node"
-            android:textColor="#F8FAFC"
-            android:textSize="22sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/title_main"
+                android:textColor="#F8FAFC"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnSwitchLang"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:minWidth="56dp"
+                android:minHeight="0dp"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="0dp"
+                android:backgroundTint="#334155"
+                android:text="@string/btn_switch_lang"
+                android:textAllCaps="false"
+                android:textColor="#E2E8F0"
+                android:textSize="12sp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/tvSubtitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Dual-Engine Mesh Node (Shizuku Stealth + Accessibility)"
+            android:text="@string/subtitle_main"
             android:textColor="#94A3B8"
             android:textSize="13sp" />
 
@@ -41,7 +63,7 @@
                 android:id="@+id/tvConnStatus"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Status: Disconnected"
+                android:text="@string/status_conn_default"
                 android:textColor="#FBBF24"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -51,7 +73,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Shizuku (Stealth HW Input): Checking..."
+                android:text="@string/status_shizuku_default"
                 android:textColor="#CBD5E1"
                 android:textSize="13sp" />
 
@@ -60,7 +82,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Accessibility Service: OFF"
+                android:text="@string/status_a11y_default"
                 android:textColor="#CBD5E1"
                 android:textSize="13sp" />
         </LinearLayout>
@@ -70,7 +92,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="Hub WebSocket URL"
+            android:text="@string/label_hub_url"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -80,7 +102,7 @@
             android:layout_height="44dp"
             android:layout_marginTop="4dp"
             android:background="#1E293B"
-            android:hint="wss://your-hub.example.com/ws/node"
+            android:hint="@string/hint_hub_url"
             android:inputType="textUri"
             android:paddingHorizontal="12dp"
             android:textColor="#F8FAFC"
@@ -91,7 +113,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="Node ID"
+            android:text="@string/label_node_id"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -101,7 +123,7 @@
             android:layout_height="44dp"
             android:layout_marginTop="4dp"
             android:background="#1E293B"
-            android:hint="android-phone"
+            android:hint="@string/hint_node_id"
             android:inputType="text"
             android:paddingHorizontal="12dp"
             android:textColor="#F8FAFC"
@@ -112,7 +134,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="Node Token"
+            android:text="@string/label_node_token"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -122,7 +144,7 @@
             android:layout_height="44dp"
             android:layout_marginTop="4dp"
             android:background="#1E293B"
-            android:hint="Paste Hub node_token"
+            android:hint="@string/hint_node_token"
             android:inputType="textPassword"
             android:paddingHorizontal="12dp"
             android:textColor="#F8FAFC"
@@ -133,7 +155,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:text="Control Engine Mode"
+            android:text="@string/label_engine_mode"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -148,7 +170,7 @@
                 android:id="@+id/rbAuto"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Auto (Shizuku HW Input + Accessibility fallback)"
+                android:text="@string/mode_auto"
                 android:textColor="#E2E8F0"
                 android:textSize="13sp" />
 
@@ -156,7 +178,7 @@
                 android:id="@+id/rbShizuku"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Shizuku Stealth ONLY (Keep Accessibility OFF)"
+                android:text="@string/mode_shizuku"
                 android:textColor="#E2E8F0"
                 android:textSize="13sp" />
 
@@ -164,7 +186,7 @@
                 android:id="@+id/rbA11y"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Accessibility ONLY (No Shizuku required)"
+                android:text="@string/mode_a11y"
                 android:textColor="#E2E8F0"
                 android:textSize="13sp" />
         </RadioGroup>
@@ -181,7 +203,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Stealth &amp; Auto-Unlock (Local Encrypted)"
+                android:text="@string/section_stealth_unlock"
                 android:textColor="#94A3B8"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -191,7 +213,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="On-demand Accessibility (Auto-OFF after 60s idle)"
+                android:text="@string/cb_ondemand_a11y"
                 android:textColor="#E2E8F0"
                 android:textSize="13sp" />
 
@@ -199,7 +221,7 @@
                 android:id="@+id/cbAutoUnlock"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Auto wake &amp; unlock screen with saved PIN (Shizuku)"
+                android:text="@string/cb_auto_unlock"
                 android:textColor="#E2E8F0"
                 android:textSize="13sp" />
 
@@ -209,7 +231,7 @@
                 android:layout_height="42dp"
                 android:layout_marginTop="6dp"
                 android:background="#0F172A"
-                android:hint="Enter lock screen PIN / password (stored locally)"
+                android:hint="@string/hint_pin_empty"
                 android:inputType="textPassword"
                 android:paddingHorizontal="10dp"
                 android:textColor="#F8FAFC"
@@ -229,7 +251,7 @@
                     android:layout_marginEnd="6dp"
                     android:layout_weight="1"
                     android:backgroundTint="#0F766E"
-                    android:text="Save PIN (Encrypted)"
+                    android:text="@string/btn_save_pin"
                     android:textColor="#F8FAFC"
                     android:textSize="12sp" />
 
@@ -240,7 +262,7 @@
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
                     android:backgroundTint="#475569"
-                    android:text="Clear PIN"
+                    android:text="@string/btn_clear_pin"
                     android:textColor="#F8FAFC"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -253,7 +275,7 @@
             android:layout_height="48dp"
             android:layout_marginTop="14dp"
             android:backgroundTint="#2563EB"
-            android:text="Connect to Hub"
+            android:text="@string/btn_connect"
             android:textColor="#FFFFFF"
             android:textStyle="bold" />
 
@@ -271,7 +293,7 @@
                 android:layout_marginEnd="6dp"
                 android:layout_weight="1"
                 android:backgroundTint="#334155"
-                android:text="Authorize Shizuku"
+                android:text="@string/btn_auth_shizuku"
                 android:textColor="#F8FAFC"
                 android:textSize="12sp" />
 
@@ -282,7 +304,7 @@
                 android:layout_marginStart="6dp"
                 android:layout_weight="1"
                 android:backgroundTint="#334155"
-                android:text="Accessibility Settings"
+                android:text="@string/btn_a11y_settings"
                 android:textColor="#F8FAFC"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -293,7 +315,7 @@
             android:layout_height="40dp"
             android:layout_marginTop="8dp"
             android:backgroundTint="#1E293B"
-            android:text="Disable Battery Optimization (Keep Alive)"
+            android:text="@string/btn_battery_opt"
             android:textColor="#CBD5E1"
             android:textSize="12sp" />
 
@@ -303,7 +325,7 @@
             android:layout_height="40dp"
             android:layout_marginTop="8dp"
             android:backgroundTint="#1E3A5F"
-            android:text="Check Update"
+            android:text="@string/btn_check_update"
             android:textColor="#E2E8F0"
             android:textSize="12sp" />
 
@@ -312,7 +334,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="Live Node Activity"
+            android:text="@string/label_live_logs"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -325,7 +347,7 @@
             android:fontFamily="monospace"
             android:padding="10dp"
             android:scrollbars="vertical"
-            android:text="Ready.&#10;"
+            android:text="@string/logs_ready"
             android:textColor="#86EFAC"
             android:textSize="11sp" />
     </LinearLayout>

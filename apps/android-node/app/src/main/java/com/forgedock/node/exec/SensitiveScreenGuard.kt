@@ -14,8 +14,42 @@ import org.json.JSONObject
  */
 object SensitiveScreenGuard {
     const val APPROVED_HASH_KEY = "__fd_guard_approved_hash"
+    const val RESUME_STEP_KEY = "__fd_guard_resume_step"
     const val ERROR_PREFIX_BLOCKED = "SENSITIVE_GUARD_BLOCKED:"
     const val ERROR_PREFIX_STALE = "GUARD_APPROVAL_STALE:"
+
+    private val HIGH_RISK_PACKAGE_EXACT = setOf(
+        "com.eg.android.AlipayGphone",
+        "com.tencent.mm",
+        "com.unionpay",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.miui.packageinstaller",
+        "com.android.settings",
+        "com.android.vending",
+        "com.xiaomi.market",
+        "com.huawei.appmarket",
+        "com.icbc",
+        "com.chinamworld.main",
+        "com.chinamworld.bocmbci",
+        "com.android.bankabc",
+        "cmb.pb",
+        "com.pingan.paces.ccms",
+        "com.spdbccc.app",
+        "com.cib.cibmb",
+        "com.cebbank.mobile.cemb"
+    )
+
+    private val HIGH_RISK_PACKAGE_REGEX = Regex(
+        "(?i)(pay|bank|wallet|alipay|unionpay|packageinstaller|permissioncontroller|credential|keychain|securitycenter|authenticator|settings)"
+    )
+
+    fun isHighRiskPackage(pkg: String?): Boolean {
+        val p = pkg?.trim().orEmpty()
+        if (p.isEmpty() || p == "unknown") return false
+        if (p in HIGH_RISK_PACKAGE_EXACT) return true
+        return HIGH_RISK_PACKAGE_REGEX.containsMatchIn(p)
+    }
 
     val PAGE_REGEX = Regex(
         "输入支付密码|确认支付|立即付款|免密支付|实付款|确认转账|确认卸载|生物验证|指纹支付"
@@ -62,12 +96,13 @@ object SensitiveScreenGuard {
         screenH: Int,
         args: JSONObject,
         target: TargetContext,
-        isLockscreen: Boolean = false
+        isLockscreen: Boolean = false,
+        displayId: Int = 0
     ) {
         if (svc == null || isLockscreen) return
         if (isStrictEscape(target.selfText, target.selfDesc)) return
 
-        val page = svc.inspectPageSensitivity(screenW, screenH, PAGE_REGEX)
+        val page = svc.inspectPageSensitivity(screenW, screenH, PAGE_REGEX, displayId)
 
         var tier: String? = null
         var matchedRule: String? = null
@@ -115,6 +150,9 @@ object SensitiveScreenGuard {
             put("guard_tier", tier)
             put("matched_rule", matchedRule)
             put("target_summary", summary)
+            if (displayId > 0) {
+                put("display_id", displayId)
+            }
             if (approvedHash.isNotEmpty()) {
                 put("approved_hash", approvedHash)
             }

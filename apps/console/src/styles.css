@@ -342,3 +342,18 @@ body {
   color: #fff;
   border: none;
 }
+
+.btn-lang {
+  background: var(--surface-alt);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-lang:hover {
+  border-color: var(--accent);
+  color: #fff;
+}
