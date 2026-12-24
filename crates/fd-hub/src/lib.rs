@@ -1730,12 +1730,12 @@ OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop
 
     #[tokio::test]
     async fn trusted_node_auto_approves_l2_and_persists() {
-        let state = make_test_state().await;
-        let base = spawn_hub(state.clone()).await;
+        let (base, ws, state) = spawn_test_hub("trust-token").await;
         let client = reqwest::Client::new();
 
         let resp: Value = client
             .post(format!("{}/api/approvals/trusted-nodes/muse", base))
+            .bearer_auth("trust-token")
             .json(&json!({ "trusted": true }))
             .send()
             .await
@@ -1758,6 +1758,7 @@ OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop
 
         let resp2: Value = client
             .post(format!("{}/api/approvals/trusted-nodes/muse", base))
+            .bearer_auth("trust-token")
             .json(&json!({ "trusted": false }))
             .send()
             .await
@@ -1768,5 +1769,6 @@ OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop
         assert_eq!(resp2["ok"], true);
         assert_eq!(resp2["trusted"], false);
         assert!(state.storage.list_trusted_nodes().await.unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&ws);
     }
 }
