@@ -1338,6 +1338,7 @@ fn exec_single_desktop_step(
             if include_context || near_text.is_some() {
                 if let Some(snap) = capture_window_snapshot(adapter_ref, ctx, app, window_id, false) {
                     let ctx_map = find_row_context_map(&snap);
+                    let mut filtered_count: Option<usize> = None;
                     if let Some(matches) = res.get_mut("matches").and_then(|v| v.as_array_mut()) {
                         for m in matches.iter_mut() {
                             if let Some(obj) = m.as_object_mut() {
@@ -1360,9 +1361,12 @@ fn exec_single_desktop_step(
                                 let nm = m.get("name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
                                 rt.contains(&anchor_l) || nm.contains(&anchor_l)
                             });
-                            if let Some(obj) = res.as_object_mut() {
-                                obj.insert("count".into(), json!(matches.len()));
-                            }
+                            filtered_count = Some(matches.len());
+                        }
+                    }
+                    if let Some(cnt) = filtered_count {
+                        if let Some(obj) = res.as_object_mut() {
+                            obj.insert("count".into(), json!(cnt));
                         }
                     }
                 }
