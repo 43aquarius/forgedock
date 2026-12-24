@@ -15,6 +15,11 @@ impl Storage {
         let pool = SqlitePoolOptions::new().max_connections(5).connect(db_url).await?;
         let init_sql = include_str!("../../../migrations/001_init.sql");
         sqlx::raw_sql(init_sql).execute(&pool).await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS node_trust (node_id TEXT PRIMARY KEY, auto_approve_l2 INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await?;
         Ok(Self { pool })
     }
 
@@ -55,5 +60,33 @@ impl Storage {
         let text = String::from_utf8_lossy(&row.0);
         let slice: String = text.chars().skip(offset).take(limit).collect();
         Ok(slice)
+    }
+
+    pub async fn list_trusted_nodes(&self) -> Result<Vec<String>> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT node_id FROM node_trust WHERE auto_approve_l2 != 0 ORDER BY node_id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
+    pub async fn set_node_trusted(&self, node_id: &str, trusted: bool) -> Result<()> {
+        if trusted {
+            let now = Utc::now().timestamp();
+            sqlx::query(
+                "INSERT INTO node_trust (node_id, auto_approve_l2, updated_at) VALUES (?1, 1, ?2) ON CONFLICT(node_id) DO UPDATE SET auto_approve_l2 = 1, updated_at = excluded.updated_at",
+            )
+            .bind(node_id)
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        } else {
+            sqlx::query("DELETE FROM node_trust WHERE node_id = ?1")
+                .bind(node_id)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
     }
 }

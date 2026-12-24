@@ -8,13 +8,25 @@ import type {
   WindowEntry,
 } from '../types';
 
-type SubTab = 'telemetry' | 'shell' | 'windows' | 'docker' | 'actions';
+type SubTab = 'telemetry' | 'screen' | 'shell' | 'windows' | 'docker' | 'actions';
 
 interface TopologyViewProps {
   onNodesChange?: (nodes: NodeInfo[]) => void;
+  trustedNodes: string[];
+  pendingCount: number;
+  onToggleNodeTrust: (nodeId: string, trusted: boolean) => Promise<void>;
+  onOpenApprovals: () => void;
 }
 
-export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => {
+const SHELL_PRESETS = ['uptime', 'df -h', 'free -h', 'git status -sb', 'whoami'];
+
+export const TopologyView: React.FC<TopologyViewProps> = ({
+  onNodesChange,
+  trustedNodes,
+  pendingCount,
+  onToggleNodeTrust,
+  onOpenApprovals,
+}) => {
   const { t } = useI18n();
   const [nodes, setNodes] = useState<NodeInfo[]>([]);
   const [fleetSysInfo, setFleetSysInfo] = useState<Record<string, SysInfo>>({});
@@ -45,6 +57,63 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
   const [actionResults, setActionResults] = useState<NodeInvokeResult[]>([]);
 
   const [confirmKillPid, setConfirmKillPid] = useState<number | null>(null);
+  const [busyTrustNode, setBusyTrustNode] = useState<string | null>(null);
+  const [screenImg, setScreenImg] = useState<string | null>(null);
+  const [screenMeta, setScreenMeta] = useState<{ ms: number; kb: number } | null>(null);
+  const [screenErr, setScreenErr] = useState<string | null>(null);
+  const [screenLoading, setScreenLoading] = useState(false);
+  const [screenGrid, setScreenGrid] = useState(false);
+  const [screenSharp, setScreenSharp] = useState(false);
+  const [screenVirtual, setScreenVirtual] = useState(false);
+
+  const captureScreen = async (nodeId: string) => {
+    setScreenLoading(true);
+    setScreenErr(null);
+    try {
+      const nodeObj = nodes.find((x) => x.id === nodeId);
+      const isAndroid = (nodeObj?.os || '').toLowerCase() === 'android';
+      const args: Record<string, unknown> = {
+        max_edge: screenSharp ? 960 : 480,
+        jpeg_quality: screenSharp ? 68 : 45,
+        grid: screenGrid,
+        include_base64: true,
+      };
+      if (isAndroid && screenVirtual) {
+        args.virtual_display = true;
+      }
+      const res = await invokeNode(nodeId, 'desktop_screenshot', args);
+      if (!res.ok) {
+        setScreenErr(res.error || t('unknownError'));
+        return;
+      }
+      let payload: unknown = res.result;
+      if (typeof payload === 'string') {
+        try {
+          payload = JSON.parse(payload);
+        } catch {
+          // leave as string
+        }
+      }
+      const b64 =
+        payload && typeof payload === 'object'
+          ? ((payload as Record<string, unknown>).image_base64 as string | undefined)
+          : undefined;
+      if (!b64) {
+        setScreenErr(t('unknownError'));
+        return;
+      }
+      const src = b64.startsWith('data:') ? b64 : `data:image/jpeg;base64,${b64}`;
+      setScreenImg(src);
+      setScreenMeta({
+        ms: res.duration_ms,
+        kb: Math.max(1, Math.round((b64.length * 3) / 4 / 1024)),
+      });
+    } catch (e) {
+      setScreenErr(String(e));
+    } finally {
+      setScreenLoading(false);
+    }
+  };
 
   const formatUptime = (sec: number): string => {
     const d = Math.floor(sec / 86400);
@@ -182,6 +251,12 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
     if (subTab === 'docker') loadDocker(activeNode);
   }, [activeNode, subTab]);
 
+  useEffect(() => {
+    setScreenImg(null);
+    setScreenMeta(null);
+    setScreenErr(null);
+  }, [activeNode]);
+
   const toggleChecked = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     setCheckedNodes((prev) =>
@@ -259,8 +334,52 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
     );
   });
 
+  const trustedSet = new Set(trustedNodes);
+  const activeNodeObj = nodes.find((n) => n.id === activeNode);
+  const isActiveAndroid = (activeNodeObj?.os || '').toLowerCase() === 'android';
+
+  const validMetrics = nodes
+    .map((n) => fleetSysInfo[n.id])
+    .filter((i): i is SysInfo => Boolean(i && i.cpu && i.memory));
+  const avgCpu = validMetrics.length
+    ? validMetrics.reduce((a, b) => a + b.cpu.global_usage_pct, 0) / validMetrics.length
+    : null;
+  const avgRam = validMetrics.length
+    ? validMetrics.reduce((a, b) => a + b.memory.usage_pct, 0) / validMetrics.length
+    : null;
+
+  const barTone = (pct: number) =>
+    pct >= 85 ? 'bar-danger' : pct >= 65 ? 'bar-warn' : 'bar-ok';
+
   return (
     <div className="panel">
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <span className="kpi-label">{t('kpiOnlineNodes')}</span>
+          <strong className="kpi-value tabular">{nodes.length}</strong>
+        </div>
+        <div className="kpi-card kpi-trust" onClick={onOpenApprovals} role="button" tabIndex={0}>
+          <span className="kpi-label">{t('kpiTrustedNodes')}</span>
+          <strong className="kpi-value tabular">{trustedNodes.length}</strong>
+        </div>
+        <div
+          className={`kpi-card ${pendingCount > 0 ? 'kpi-warn' : ''}`}
+          onClick={onOpenApprovals}
+          role="button"
+          tabIndex={0}
+        >
+          <span className="kpi-label">{t('kpiPendingL2')}</span>
+          <strong className="kpi-value tabular">{pendingCount}</strong>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">{t('kpiClusterLoad')}</span>
+          <strong className="kpi-value kpi-value-sm tabular">
+            {avgCpu !== null && avgRam !== null
+              ? `CPU ${avgCpu.toFixed(0)}% · RAM ${avgRam.toFixed(0)}%`
+              : '—'}
+          </strong>
+        </div>
+      </div>
       <div className="panel-toolbar">
         <div className="toolbar-left">
           <h3>{t('meshTitle', { count: nodes.length })}</h3>
@@ -298,26 +417,46 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
           const info = fleetSysInfo[n.id];
           const isActive = activeNode === n.id;
           const isChecked = checkedNodes.includes(n.id);
+          const isTrusted = trustedSet.has(n.id);
           return (
             <div
               key={n.id}
               onClick={() => setActiveNode(n.id)}
               className={`node-card node-clickable ${n.id === 'local' ? 'node-hub' : ''} ${
                 isActive ? 'node-selected' : ''
-              }`}
+              } ${isTrusted ? 'node-trusted' : ''}`}
             >
               <div className="node-card-header">
-                <input
-                  type="checkbox"
-                  checked={isChecked}
-                  onChange={() => {}}
-                  onClick={(e) => toggleChecked(n.id, e)}
-                  title={t('includeBroadcastTitle')}
-                />
-                <span className="status-dot online" />
-                <strong>{n.id}</strong>
-                <span className="badge">{n.id === 'local' ? t('roleHub') : t('roleRunner')}</span>
-                {isActive && <span className="badge badge-active">{t('badgeInspecting')}</span>}
+                <div className="node-card-title-group">
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={() => {}}
+                    onClick={(e) => toggleChecked(n.id, e)}
+                    title={t('includeBroadcastTitle')}
+                  />
+                  <span className="status-dot online" />
+                  <strong className="node-id-text">{n.id}</strong>
+                  <span className="badge">{n.id === 'local' ? t('roleHub') : t('roleRunner')}</span>
+                </div>
+                <button
+                  type="button"
+                  className={`trust-chip ${isTrusted ? 'on' : ''}`}
+                  disabled={busyTrustNode === n.id}
+                  title={t('trustToggleTitle')}
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    setBusyTrustNode(n.id);
+                    try {
+                      await onToggleNodeTrust(n.id, !isTrusted);
+                    } finally {
+                      setBusyTrustNode(null);
+                    }
+                  }}
+                >
+                  <span className="trust-chip-dot" />
+                  {isTrusted ? t('trustOnLabel') : t('trustOffLabel')}
+                </button>
               </div>
 
               <div className="node-meta">
@@ -336,7 +475,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                     <span>{t('cpuShort', { val: info.cpu.global_usage_pct.toFixed(0) })}</span>
                     <div className="progress-bar mini-bar">
                       <div
-                        className="progress-fill"
+                        className={`progress-fill ${barTone(info.cpu.global_usage_pct)}`}
                         style={{ width: `${Math.min(100, info.cpu.global_usage_pct)}%` }}
                       />
                     </div>
@@ -345,7 +484,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
                     <span>{t('ramShort', { val: info.memory.usage_pct.toFixed(0) })}</span>
                     <div className="progress-bar mini-bar">
                       <div
-                        className="progress-fill"
+                        className={`progress-fill ${barTone(info.memory.usage_pct)}`}
                         style={{ width: `${Math.min(100, info.memory.usage_pct)}%` }}
                       />
                     </div>
@@ -371,6 +510,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
             {(
               [
                 ['telemetry', t('subTabTelemetry')],
+                ['screen', t('subTabScreen')],
                 ['shell', t('subTabShell')],
                 ['windows', t('subTabWindows')],
                 ['docker', t('subTabDocker')],
@@ -531,9 +671,76 @@ export const TopologyView: React.FC<TopologyViewProps> = ({ onNodesChange }) => 
           </div>
         )}
 
+        {subTab === 'screen' && (
+          <div className="telemetry-section">
+            <div className="panel-toolbar">
+              <div className="toolbar-left">
+                <button
+                  className="btn btn-primary"
+                  disabled={screenLoading}
+                  onClick={() => captureScreen(activeNode)}
+                >
+                  {screenLoading ? t('capturingScreen') : t('captureScreen')}
+                </button>
+                <label className="check-pill">
+                  <input
+                    type="checkbox"
+                    checked={screenGrid}
+                    onChange={(e) => setScreenGrid(e.target.checked)}
+                  />
+                  <span>{t('screenGridLabel')}</span>
+                </label>
+                <button
+                  type="button"
+                  className={`btn ${screenSharp ? 'btn-primary' : ''}`}
+                  onClick={() => setScreenSharp((v) => !v)}
+                >
+                  {screenSharp ? t('screenQualityStd') : t('screenQualityFast')}
+                </button>
+                {isActiveAndroid && (
+                  <label className="check-pill">
+                    <input
+                      type="checkbox"
+                      checked={screenVirtual}
+                      onChange={(e) => setScreenVirtual(e.target.checked)}
+                    />
+                    <span>{t('screenVirtualLabel')}</span>
+                  </label>
+                )}
+              </div>
+              {screenMeta && (
+                <span className="stat-pill tabular">
+                  {t('screenMeta', { ms: screenMeta.ms, size: `${screenMeta.kb} KB` })}
+                </span>
+              )}
+            </div>
+            {screenErr && <div className="alert-error">{screenErr}</div>}
+            {screenImg ? (
+              <div className="screen-frame">
+                <img src={screenImg} alt={activeNode} className="screen-img" />
+              </div>
+            ) : (
+              <div className="empty-box">{t('screenEmptyHint')}</div>
+            )}
+          </div>
+        )}
+
         {subTab === 'shell' && (
           <div className="telemetry-section">
-            <div className="action-row">
+            <div className="preset-row">
+              <span className="muted">{t('shellPresetsLabel')}</span>
+              {SHELL_PRESETS.map((cmd) => (
+                <button
+                  key={cmd}
+                  type="button"
+                  className="preset-chip"
+                  onClick={() => setShellCmd(cmd)}
+                >
+                  {cmd}
+                </button>
+              ))}
+            </div>
+                        <div className="action-row">
               <input
                 className="text-input"
                 placeholder={t('shellPlaceholder')}

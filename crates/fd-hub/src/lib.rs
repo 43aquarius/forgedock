@@ -287,6 +287,8 @@ pub fn build_router(state: HubState) -> Router {
         .route("/api/jobs/{id}/kill", post(handle_kill_job))
         .route("/api/approvals", get(approval::handle_list_approvals))
         .route("/api/approvals/{id}/decide", post(approval::handle_decide_approval))
+        .route("/api/approvals/trusted-nodes", get(approval::handle_list_trusted_nodes))
+        .route("/api/approvals/trusted-nodes/{id}", post(approval::handle_set_node_trust))
         .route(
             "/api/emergency-stop",
             get(handle_get_emergency_stop).post(handle_trigger_emergency_stop),
@@ -1724,5 +1726,47 @@ OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop
         assert!(state.desktop_locks.try_acquire("node-a").is_some());
 
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn trusted_node_auto_approves_l2_and_persists() {
+        let state = make_test_state().await;
+        let base = spawn_hub(state.clone()).await;
+        let client = reqwest::Client::new();
+
+        let resp: Value = client
+            .post(format!("{}/api/approvals/trusted-nodes/muse", base))
+            .json(&json!({ "trusted": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["trusted"], true);
+        assert_eq!(resp["trusted_nodes"], json!(["muse"]));
+
+        let persisted = state.storage.list_trusted_nodes().await.unwrap();
+        assert_eq!(persisted, vec!["muse".to_string()]);
+
+        state
+            .approvals
+            .request_or_bypass(&state, "sess-1", "muse", "fs_delete", "remove tmp")
+            .await
+            .expect("trusted node should bypass L2 approval");
+
+        let resp2: Value = client
+            .post(format!("{}/api/approvals/trusted-nodes/muse", base))
+            .json(&json!({ "trusted": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resp2["ok"], true);
+        assert_eq!(resp2["trusted"], false);
+        assert!(state.storage.list_trusted_nodes().await.unwrap().is_empty());
     }
 }

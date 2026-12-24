@@ -1,5 +1,8 @@
 use anyhow::{anyhow, Result};
-use axum::{extract::{Path, State}, Json};
+use axum::{
+    extract::{Path, State},
+    Json,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -17,6 +20,7 @@ use crate::{events::ConsoleEvent, HubState};
 pub enum ApprovalDecision {
     ApprovedOnce,
     ApprovedSession,
+    ApprovedNode,
     Rejected,
 }
 
@@ -26,6 +30,11 @@ pub struct DecidePayload {
     pub note: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SetNodeTrustPayload {
+    pub trusted: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PendingApprovalInfo {
     pub approval_id: String,
@@ -33,6 +42,7 @@ pub struct PendingApprovalInfo {
     pub node_id: String,
     pub tool: String,
     pub args_summary: String,
+    pub is_sensitive_guard: bool,
 }
 
 struct PendingEntry {
@@ -44,9 +54,54 @@ struct PendingEntry {
 pub struct ApprovalManager {
     pending: Arc<RwLock<HashMap<String, PendingEntry>>>,
     session_allowlist: Arc<RwLock<HashSet<(String, String)>>>,
+    trusted_nodes: Arc<RwLock<HashSet<String>>>,
 }
 
 impl ApprovalManager {
+    pub fn with_trusted_nodes<I: IntoIterator<Item = String>>(nodes: I) -> Self {
+        Self {
+            pending: Arc::new(RwLock::new(HashMap::new())),
+            session_allowlist: Arc::new(RwLock::new(HashSet::new())),
+            trusted_nodes: Arc::new(RwLock::new(nodes.into_iter().collect())),
+        }
+    }
+
+    pub async fn is_node_trusted(&self, node_id: &str) -> bool {
+        self.trusted_nodes.read().await.contains(node_id)
+    }
+
+    pub async fn list_trusted_nodes(&self) -> Vec<String> {
+        let mut nodes: Vec<String> = self.trusted_nodes.read().await.iter().cloned().collect();
+        nodes.sort();
+        nodes
+    }
+
+    /// Enable or disable permanent L2 auto-approval for `node_id`.
+    /// When enabled, any currently pending non-sensitive-guard L2 approvals for that node
+    /// are immediately approved and returns how many were auto-approved.
+    pub async fn set_node_trusted(&self, node_id: &str, trusted: bool) -> usize {
+        if trusted {
+            self.trusted_nodes.write().await.insert(node_id.to_string());
+            let mut map = self.pending.write().await;
+            let keys: Vec<String> = map
+                .iter()
+                .filter(|(_, e)| e.info.node_id == node_id && !e.info.is_sensitive_guard)
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut approved = 0;
+            for k in keys {
+                if let Some(entry) = map.remove(&k) {
+                    let _ = entry.tx.send((ApprovalDecision::ApprovedOnce, None));
+                    approved += 1;
+                }
+            }
+            approved
+        } else {
+            self.trusted_nodes.write().await.remove(node_id);
+            0
+        }
+    }
+
     pub async fn list_pending(&self) -> Vec<PendingApprovalInfo> {
         self.pending
             .read()
@@ -64,6 +119,9 @@ impl ApprovalManager {
         tool: &str,
         args_summary: &str,
     ) -> Result<()> {
+        if self.is_node_trusted(node_id).await {
+            return Ok(());
+        }
         if self
             .session_allowlist
             .read()
@@ -81,6 +139,7 @@ impl ApprovalManager {
             node_id: node_id.to_string(),
             tool: tool.to_string(),
             args_summary: args_summary.to_string(),
+            is_sensitive_guard: false,
         };
         self.pending
             .write()
@@ -107,6 +166,11 @@ impl ApprovalManager {
                     .insert((session_id.to_string(), tool.to_string()));
                 Ok(())
             }
+            Ok(Ok((ApprovalDecision::ApprovedNode, _))) => {
+                let _ = state.storage.set_node_trusted(node_id, true).await;
+                self.set_node_trusted(node_id, true).await;
+                Ok(())
+            }
             Ok(Ok((ApprovalDecision::Rejected, note))) => Err(anyhow!(
                 "[REJECTED BY HUMAN] {}",
                 note.unwrap_or_else(|| "User denied this L2 operation.".into())
@@ -116,8 +180,8 @@ impl ApprovalManager {
         }
     }
 
-    /// Force a single-use human approval (never consults or populates session_allowlist).
-    /// Used by the on-device SensitiveScreenGuard so payment/auth confirmations cannot be session-cached.
+    /// Force a single-use human approval (never consults or populates session_allowlist or trusted_nodes).
+    /// Used by the on-device SensitiveScreenGuard so payment/auth confirmations cannot be bypassed.
     pub async fn request_once(
         &self,
         state: &HubState,
@@ -134,6 +198,7 @@ impl ApprovalManager {
             node_id: node_id.to_string(),
             tool: tool.to_string(),
             args_summary: args_summary.to_string(),
+            is_sensitive_guard: true,
         };
         self.pending
             .write()
@@ -153,7 +218,8 @@ impl ApprovalManager {
 
         match outcome {
             Ok(Ok((ApprovalDecision::ApprovedOnce, _)))
-            | Ok(Ok((ApprovalDecision::ApprovedSession, _))) => Ok(()),
+            | Ok(Ok((ApprovalDecision::ApprovedSession, _)))
+            | Ok(Ok((ApprovalDecision::ApprovedNode, _))) => Ok(()),
             Ok(Ok((ApprovalDecision::Rejected, note))) => Err(anyhow!(
                 "[REJECTED BY HUMAN] {}",
                 note.unwrap_or_else(|| "User denied this sensitive-screen operation.".into())
@@ -195,7 +261,11 @@ impl ApprovalManager {
 
 pub async fn handle_list_approvals(State(state): State<HubState>) -> Json<Value> {
     let pending = state.approvals.list_pending().await;
-    Json(json!({ "pending": pending }))
+    let trusted_nodes = state.approvals.list_trusted_nodes().await;
+    Json(json!({
+        "pending": pending,
+        "trusted_nodes": trusted_nodes
+    }))
 }
 
 pub async fn handle_decide_approval(
@@ -211,4 +281,31 @@ pub async fn handle_decide_approval(
         Ok(()) => Json(json!({ "ok": true, "approval_id": approval_id })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
     }
+}
+
+pub async fn handle_list_trusted_nodes(State(state): State<HubState>) -> Json<Value> {
+    let trusted_nodes = state.approvals.list_trusted_nodes().await;
+    Json(json!({ "trusted_nodes": trusted_nodes }))
+}
+
+pub async fn handle_set_node_trust(
+    State(state): State<HubState>,
+    Path(node_id): Path<String>,
+    Json(payload): Json<SetNodeTrustPayload>,
+) -> Json<Value> {
+    if let Err(e) = state.storage.set_node_trusted(&node_id, payload.trusted).await {
+        return Json(json!({ "ok": false, "error": e.to_string() }));
+    }
+    let auto_approved = state
+        .approvals
+        .set_node_trusted(&node_id, payload.trusted)
+        .await;
+    let trusted_nodes = state.approvals.list_trusted_nodes().await;
+    Json(json!({
+        "ok": true,
+        "node_id": node_id,
+        "trusted": payload.trusted,
+        "auto_approved": auto_approved,
+        "trusted_nodes": trusted_nodes
+    }))
 }

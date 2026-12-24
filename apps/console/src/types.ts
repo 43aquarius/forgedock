@@ -1,3 +1,5 @@
+export type ApprovalDecision = 'approved_once' | 'approved_session' | 'approved_node' | 'rejected';
+
 export interface ConsoleEvent {
   type: 'tool_started' | 'tool_finished' | 'approval_requested' | 'job_log' | 'emergency_stop' | string;
   active?: boolean;
@@ -92,6 +94,7 @@ export interface PendingApproval {
   node_id: string;
   tool: string;
   args_summary: string;
+  is_sensitive_guard?: boolean;
 }
 
 export interface PolicySummary {

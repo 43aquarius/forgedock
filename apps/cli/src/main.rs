@@ -328,6 +328,7 @@ async fn start_hub(
     let is_split = auth.is_split();
     let node_isolated = auth.is_node_isolated();
 
+    let trusted_nodes = storage.list_trusted_nodes().await.unwrap_or_default();
     let ws_display = workspace_root.display().to_string();
     let state = HubState {
         workspace_root,
@@ -336,7 +337,7 @@ async fn start_hub(
         policy: Arc::new(PolicyEngine::default()),
         jobs: JobManager::new(Some(job_log_tx)),
         nodes: NodeRegistry::default(),
-        approvals: ApprovalManager::default(),
+        approvals: ApprovalManager::with_trusted_nodes(trusted_nodes),
         skills: SkillLoader::new(skills_dir),
         mcp_proxy,
         event_tx,
