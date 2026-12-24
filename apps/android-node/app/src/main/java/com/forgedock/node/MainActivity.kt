@@ -7,7 +7,10 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Button
-import android.widget.CheckBox
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.view.View
+import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.RadioGroup
 import android.widget.TextView
@@ -40,8 +43,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etNodeId: EditText
     private lateinit var etToken: EditText
     private lateinit var etUnlockPin: EditText
-    private lateinit var cbOnDemandA11y: CheckBox
-    private lateinit var cbAutoUnlock: CheckBox
+    private lateinit var cbOnDemandA11y: CompoundButton
+    private lateinit var cbAutoUnlock: CompoundButton
+    private lateinit var viewConnDot: View
     private lateinit var rgEngineMode: RadioGroup
     private lateinit var btnToggleConnect: Button
     private lateinit var btnCheckUpdate: Button
@@ -56,6 +60,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         tvConnStatus = findViewById(R.id.tvConnStatus)
+        viewConnDot = findViewById(R.id.viewConnDot)
         tvShizukuStatus = findViewById(R.id.tvShizukuStatus)
         tvA11yStatus = findViewById(R.id.tvA11yStatus)
         tvLogs = findViewById(R.id.tvLogs)
@@ -149,11 +154,23 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             MeshClientService.connState.collectLatest { st ->
                 tvConnStatus.text = getString(R.string.status_conn_fmt, st.toLabel(this@MainActivity))
+                val accent = when (st) {
+                    is MeshClientService.ConnState.Connected -> Color.parseColor("#34D399")
+                    is MeshClientService.ConnState.Connecting,
+                    is MeshClientService.ConnState.Reconnecting -> Color.parseColor("#FBBF24")
+                    is MeshClientService.ConnState.MissingConfig -> Color.parseColor("#F87171")
+                    MeshClientService.ConnState.Disconnected -> Color.parseColor("#94A3B8")
+                }
+                tvConnStatus.setTextColor(accent)
+                viewConnDot.backgroundTintList = ColorStateList.valueOf(accent)
             }
         }
         lifecycleScope.launch {
             MeshClientService.running.collectLatest { isRun ->
                 btnToggleConnect.text = getString(if (isRun) R.string.btn_disconnect else R.string.btn_connect)
+                btnToggleConnect.backgroundTintList = ColorStateList.valueOf(
+                    Color.parseColor(if (isRun) "#DC2626" else "#2563EB")
+                )
             }
         }
         lifecycleScope.launch {

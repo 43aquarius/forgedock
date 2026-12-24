@@ -916,7 +916,9 @@ async fn dispatch_tool(
             | "pc_process_kill"
     ) || fd_tools_desktop::is_desktop_tool(tool_name);
 
-    let exec_res: anyhow::Result<String> = if target_node != "local" && is_remote_capable {
+    let use_guard_loop =
+        (target_node != "local" && is_remote_capable) || fd_tools_desktop::is_desktop_tool(tool_name);
+    let exec_res: anyhow::Result<String> = if use_guard_loop {
         // Never trust caller-supplied guard approval tokens; strip top-level and per-step keys before dispatch.
         let mut sanitized_args = args.clone();
         if let Some(obj) = sanitized_args.as_object_mut() {
@@ -938,11 +940,15 @@ async fn dispatch_tool(
         let mut last_approved_key: Option<(Option<u64>, String)> = None;
 
         loop {
-            let attempt = state
-                .nodes
-                .invoke_remote(target_node, session_id, tool_name, current_args.clone())
-                .await
-                .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()));
+            let attempt = if target_node != "local" && is_remote_capable {
+                state
+                    .nodes
+                    .invoke_remote(target_node, session_id, tool_name, current_args.clone())
+                    .await
+                    .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()))
+            } else {
+                fd_tools_desktop::exec_desktop_tool(tool_name, &current_args).await
+            };
 
             match attempt {
                 Ok(ok) => break Ok(ok),

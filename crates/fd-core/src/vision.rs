@@ -382,6 +382,15 @@ pub fn extract_and_compress_mcp_image_with_options(
             .and_then(|v| v.as_str().map(|s| s.to_string()))?;
         (nested, b64)
     } else if let Some(nested) = root_obj
+        .get_mut("post_screenshot")
+        .and_then(|v| v.as_object_mut())
+    {
+        let b64 = nested
+            .remove("base64")
+            .or_else(|| nested.remove("data"))
+            .and_then(|v| v.as_str().map(|s| s.to_string()))?;
+        (nested, b64)
+    } else if let Some(nested) = root_obj
         .get_mut("screenshot")
         .and_then(|v| v.as_object_mut())
     {

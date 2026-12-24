@@ -92,4 +92,8 @@
     <!-- Logs -->
     <string name="label_live_logs">实时节点日志</string>
     <string name="logs_ready">就绪。\n</string>
+
+    <!-- UI Sections -->
+    <string name="section_hub_config">Hub 集群配置</string>
+    <string name="section_permissions">权限与系统维护</string>
 </resources>

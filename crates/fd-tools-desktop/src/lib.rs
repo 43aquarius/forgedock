@@ -1,5 +1,7 @@
 #![recursion_limit = "256"]
 
+pub mod guard;
+
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 
@@ -550,6 +552,204 @@ fn normalize_ref_string(s: &str) -> String {
     s.to_string()
 }
 
+
+/// Heuristic denoiser for dynamic clock / countdown / cursor text so Settle frame_hash
+/// does not false-trigger on ticking timers.
+fn is_volatile_ui_text(raw: &str) -> bool {
+    let t = raw.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if matches!(t, "|" | "/" | "-" | "\\" | "…" | "..." | "●" | "○") {
+        return true;
+    }
+    // Pure HH:MM:SS or MM:SS countdown / clock
+    let parts: Vec<&str> = t.split(':').collect();
+    if (parts.len() == 2 || parts.len() == 3)
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return true;
+    }
+    false
+}
+
+fn is_row_container_role(role: &str) -> bool {
+    let r = role.to_ascii_lowercase();
+    matches!(
+        r.as_str(),
+        "listitem"
+            | "list_item"
+            | "row"
+            | "tablerow"
+            | "table_row"
+            | "treeitem"
+            | "tree_item"
+            | "dataitem"
+            | "data_item"
+            | "menuitem"
+            | "menu_item"
+            | "cell"
+    )
+}
+
+fn collect_row_summary(v: &Value, texts: &mut Vec<String>, actions: &mut Vec<Value>, budget: &mut usize) {
+    if *budget == 0 {
+        return;
+    }
+    *budget -= 1;
+    match v {
+        Value::Array(arr) => {
+            for item in arr {
+                collect_row_summary(item, texts, actions, budget);
+            }
+        }
+        Value::Object(map) => {
+            let label = map
+                .get("name")
+                .or_else(|| map.get("text"))
+                .or_else(|| map.get("title"))
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if !label.is_empty() && !texts.iter().any(|t| t == label) {
+                texts.push(label.to_string());
+            }
+            if let Some(ref_id) = map.get("ref_id").or_else(|| map.get("ref")).and_then(|x| x.as_str()) {
+                if actions.len() < 4 {
+                    let role = map.get("role").and_then(|x| x.as_str()).unwrap_or("");
+                    actions.push(json!({
+                        "ref_id": ref_id,
+                        "name": label,
+                        "role": role,
+                    }));
+                }
+            }
+            if let Some(children) = map.get("children") {
+                collect_row_summary(children, texts, actions, budget);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn attach_row_ctx_recursive(v: &mut Value, row_text: &str, nearby: &[Value]) {
+    match v {
+        Value::Array(arr) => {
+            for item in arr {
+                attach_row_ctx_recursive(item, row_text, nearby);
+            }
+        }
+        Value::Object(map) => {
+            let has_ref = map.contains_key("ref_id") || map.contains_key("ref");
+            if has_ref {
+                if !row_text.is_empty() && !map.contains_key("row_text") {
+                    map.insert("row_text".into(), json!(row_text));
+                }
+                let self_ref = map
+                    .get("ref_id")
+                    .or_else(|| map.get("ref"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                let others: Vec<Value> = nearby
+                    .iter()
+                    .filter(|a| a.get("ref_id").and_then(|x| x.as_str()) != Some(self_ref))
+                    .cloned()
+                    .collect();
+                if !others.is_empty() && !map.contains_key("nearby_actions") {
+                    map.insert("nearby_actions".into(), Value::Array(others));
+                }
+            }
+            if let Some(children) = map.get_mut("children") {
+                attach_row_ctx_recursive(children, row_text, nearby);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Enrich interactive nodes inside row-like containers with `row_text` (<=120 chars)
+/// and `nearby_actions` (up to 4 sibling refs), matching Android's structured a11y context.
+pub fn enrich_row_context(val: &mut Value) {
+    fn walk(v: &mut Value) {
+        match v {
+            Value::Array(arr) => {
+                for item in arr {
+                    walk(item);
+                }
+            }
+            Value::Object(map) => {
+                let is_row = map
+                    .get("role")
+                    .and_then(|r| r.as_str())
+                    .map(is_row_container_role)
+                    .unwrap_or(false);
+                if is_row {
+                    let mut texts = Vec::new();
+                    let mut actions = Vec::new();
+                    let mut budget = 32usize;
+                    if let Some(children) = map.get("children") {
+                        collect_row_summary(children, &mut texts, &mut actions, &mut budget);
+                    }
+                    let joined: String = texts.join(" · ").chars().take(120).collect();
+                    if !joined.is_empty() || !actions.is_empty() {
+                        if let Some(children) = map.get_mut("children") {
+                            attach_row_ctx_recursive(children, &joined, &actions);
+                        }
+                    }
+                    return;
+                }
+                if let Some(children) = map.get_mut("children") {
+                    walk(children);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(tree) = val.get_mut("tree") {
+        walk(tree);
+    } else {
+        walk(val);
+    }
+}
+
+fn find_row_context_map(val: &Value) -> std::collections::HashMap<String, (String, Value)> {
+    let mut out = std::collections::HashMap::new();
+    fn walk(v: &Value, out: &mut std::collections::HashMap<String, (String, Value)>) {
+        match v {
+            Value::Array(arr) => {
+                for item in arr {
+                    walk(item, out);
+                }
+            }
+            Value::Object(map) => {
+                if let Some(ref_id) = map.get("ref_id").or_else(|| map.get("ref")).and_then(|x| x.as_str()) {
+                    let rt = map
+                        .get("row_text")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let na = map
+                        .get("nearby_actions")
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    if !rt.is_empty() || !na.is_null() {
+                        out.insert(ref_id.to_string(), (rt, na));
+                    }
+                }
+                if let Some(children) = map.get("children") {
+                    walk(children, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let target = val.get("tree").unwrap_or(val);
+    walk(target, &mut out);
+    out
+}
+
 /// Compute a deterministic 64-bit FNV-1a frame hash over a snapshot's accessibility tree (ignoring ephemeral snapshot IDs).
 pub fn compute_frame_hash(val: &Value) -> String {
     const FNV_OFFSET: u64 = 0xcbf29ce484222325;
@@ -570,8 +770,10 @@ pub fn compute_frame_hash(val: &Value) -> String {
             Value::Bool(b) => mix(h, if *b { b"true" } else { b"false" }),
             Value::Number(n) => mix(h, n.to_string().as_bytes()),
             Value::String(s) => {
-                let norm = normalize_ref_string(s);
-                mix(h, norm.as_bytes());
+                if !is_volatile_ui_text(s) {
+                    let norm = normalize_ref_string(s);
+                    mix(h, norm.as_bytes());
+                }
             }
             Value::Array(arr) => {
                 mix(h, b"[");
@@ -818,6 +1020,94 @@ fn focus_if_requested(
     std::thread::sleep(std::time::Duration::from_millis(80));
 }
 
+
+#[cfg(feature = "embedded")]
+fn capture_window_snapshot(
+    adapter: &dyn agent_desktop_core::adapter::PlatformAdapter,
+    ctx: &agent_desktop_core::context::CommandContext,
+    app: Option<&str>,
+    window_id: Option<&str>,
+    include_bounds: bool,
+) -> Option<Value> {
+    let mut snap = agent_desktop_core::commands::snapshot::execute(
+        agent_desktop_core::commands::snapshot::SnapshotArgs {
+            app: app.map(String::from),
+            window_id: window_id.map(String::from),
+            max_depth: 8,
+            include_bounds,
+            interactive_only: true,
+            compact: true,
+            surface: agent_desktop_core::SnapshotSurface::Window,
+            skeleton: false,
+            root_ref: None,
+            timeout_ms: Some(1500),
+            force_electron_a11y: false,
+        },
+        adapter,
+        ctx,
+    )
+    .ok()?;
+    enrich_row_context(&mut snap);
+    annotate_snapshot_density(&mut snap);
+    Some(snap)
+}
+
+#[cfg(feature = "embedded")]
+fn settle_click_effect(
+    pre_hash: Option<&str>,
+    pre_snap_ms: u64,
+    args: &Value,
+    adapter: &dyn agent_desktop_core::adapter::PlatformAdapter,
+    ctx: &agent_desktop_core::context::CommandContext,
+    app: Option<&str>,
+    window_id: Option<&str>,
+) -> (&'static str, u64, Option<Value>) {
+    let skip_settle = args
+        .get("skip_settle")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let settle_ms = args
+        .get("settle_ms")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(450)
+        .min(1500);
+    let Some(pre) = pre_hash else {
+        return ("unknown", 0, None);
+    };
+    if skip_settle || settle_ms == 0 {
+        return ("skipped", 0, None);
+    }
+
+    let start = std::time::Instant::now();
+    // Adaptive guard for heavy Electron/UIA windows: if pre-snapshot was slow (>250ms),
+    // wait once and compare instead of polling repeatedly.
+    let delays: &[u64] = if pre_snap_ms > 250 {
+        &[settle_ms.min(300)]
+    } else {
+        &[80, 120, 150]
+    };
+
+    let mut last_snap: Option<Value> = None;
+    for &step_delay in delays {
+        let elapsed = start.elapsed().as_millis() as u64;
+        if elapsed >= settle_ms {
+            break;
+        }
+        let sleep_for = step_delay.min(settle_ms - elapsed);
+        if sleep_for > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(sleep_for));
+        }
+        if let Some(snap) = capture_window_snapshot(adapter, ctx, app, window_id, false) {
+            let post_hash = snap.get("frame_hash").and_then(|v| v.as_str()).unwrap_or("");
+            if !post_hash.is_empty() && post_hash != pre {
+                return ("ui_changed", start.elapsed().as_millis() as u64, Some(snap));
+            }
+            last_snap = Some(snap);
+        }
+    }
+    ("no_change", start.elapsed().as_millis() as u64, last_snap)
+}
+
 #[cfg(feature = "embedded")]
 fn attach_post_action_observation(
     mut result: Value,
@@ -988,6 +1278,7 @@ fn exec_single_desktop_step(
                 ctx,
             )
             .map_err(map_err)?;
+            enrich_row_context(&mut val);
             annotate_snapshot_density(&mut val);
             if let Some(prev) = args.get("previous_frame").and_then(|v| v.as_str()) {
                 if val.get("frame_hash").and_then(|v| v.as_str()) == Some(prev) {
@@ -1004,45 +1295,127 @@ fn exec_single_desktop_step(
             }
             Ok(val)
         }
-        "desktop_find" => find::execute(
-            FindArgs {
-                app: app.map(String::from),
-                window_id: window_id.map(String::from),
-                root: args.get("root_ref").and_then(|v| v.as_str()).map(String::from),
-                surface: SnapshotSurface::Window,
-                filter: FindFilterArgs {
-                    role: args.get("role").and_then(|v| v.as_str()).map(String::from),
-                    name: args.get("name").and_then(|v| v.as_str()).map(String::from),
-                    description: args.get("description").and_then(|v| v.as_str()).map(String::from),
-                    native_id: args.get("native_id").and_then(|v| v.as_str()).map(String::from),
-                    value: args.get("value").and_then(|v| v.as_str()).map(String::from),
-                    text: args.get("text").and_then(|v| v.as_str()).map(String::from),
-                    exact: args.get("exact").and_then(|v| v.as_bool()).unwrap_or(false),
-                },
-                states: Vec::new(),
-                selection: FindSelectionArgs {
-                    count: args.get("count").and_then(|v| v.as_bool()).unwrap_or(false),
-                    first: args.get("first").and_then(|v| v.as_bool()).unwrap_or(false),
-                    last: false,
-                    nth: None,
-                    limit: Some(args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20).min(100) as usize),
-                },
-                timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
-            },
-            adapter_ref,
-            ctx,
-        )
-        .map_err(map_err),
-        "desktop_click" => {
-            let val = click::execute(
-                RefArgs {
-                    ref_id: args["ref_id"].as_str().context("missing 'ref_id'")?.to_string(),
+        "desktop_find" => {
+            let near_text = args
+                .get("near_text")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let include_context = args
+                .get("include_context")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let mut res = find::execute(
+                FindArgs {
+                    app: app.map(String::from),
+                    window_id: window_id.map(String::from),
+                    root: args.get("root_ref").and_then(|v| v.as_str()).map(String::from),
+                    surface: SnapshotSurface::Window,
+                    filter: FindFilterArgs {
+                        role: args.get("role").and_then(|v| v.as_str()).map(String::from),
+                        name: args.get("name").and_then(|v| v.as_str()).map(String::from),
+                        description: args.get("description").and_then(|v| v.as_str()).map(String::from),
+                        native_id: args.get("native_id").and_then(|v| v.as_str()).map(String::from),
+                        value: args.get("value").and_then(|v| v.as_str()).map(String::from),
+                        text: args.get("text").and_then(|v| v.as_str()).map(String::from),
+                        exact: args.get("exact").and_then(|v| v.as_bool()).unwrap_or(false),
+                    },
+                    states: Vec::new(),
+                    selection: FindSelectionArgs {
+                        count: args.get("count").and_then(|v| v.as_bool()).unwrap_or(false),
+                        first: args.get("first").and_then(|v| v.as_bool()).unwrap_or(false),
+                        last: false,
+                        nth: None,
+                        limit: Some(args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20).min(100) as usize),
+                    },
                     timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
                 },
                 adapter_ref,
                 ctx,
             )
             .map_err(map_err)?;
+
+            if include_context || near_text.is_some() {
+                if let Some(snap) = capture_window_snapshot(adapter_ref, ctx, app, window_id, false) {
+                    let ctx_map = find_row_context_map(&snap);
+                    if let Some(matches) = res.get_mut("matches").and_then(|v| v.as_array_mut()) {
+                        for m in matches.iter_mut() {
+                            if let Some(obj) = m.as_object_mut() {
+                                if let Some(ref_id) = obj.get("ref_id").or_else(|| obj.get("ref")).and_then(|v| v.as_str()) {
+                                    if let Some((rt, na)) = ctx_map.get(ref_id) {
+                                        if !rt.is_empty() {
+                                            obj.insert("row_text".into(), json!(rt));
+                                        }
+                                        if !na.is_null() {
+                                            obj.insert("nearby_actions".into(), na.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(anchor) = near_text {
+                            let anchor_l = anchor.to_lowercase();
+                            matches.retain(|m| {
+                                let rt = m.get("row_text").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+                                let nm = m.get("name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+                                rt.contains(&anchor_l) || nm.contains(&anchor_l)
+                            });
+                            if let Some(obj) = res.as_object_mut() {
+                                obj.insert("count".into(), json!(matches.len()));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(res)
+        }
+        "desktop_click" => {
+            let ref_id = args["ref_id"].as_str().context("missing 'ref_id'")?.to_string();
+            let pre_start = std::time::Instant::now();
+            let pre_snap = capture_window_snapshot(adapter_ref, ctx, app, window_id, false);
+            let pre_snap_ms = pre_start.elapsed().as_millis() as u64;
+            let pre_hash = pre_snap
+                .as_ref()
+                .and_then(|s| s.get("frame_hash").and_then(|v| v.as_str()).map(String::from));
+            if let Some(ref snap) = pre_snap {
+                let target_ctx = guard::find_node_context_by_ref(snap, &ref_id);
+                guard::check_or_err(snap, args, &target_ctx, None)?;
+            }
+
+            let mut val = click::execute(
+                RefArgs {
+                    ref_id,
+                    timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
+                },
+                adapter_ref,
+                ctx,
+            )
+            .map_err(map_err)?;
+
+            let (effect, settle_elapsed_ms, settled_snap) = settle_click_effect(
+                pre_hash.as_deref(),
+                pre_snap_ms,
+                args,
+                adapter_ref,
+                ctx,
+                app,
+                window_id,
+            );
+            if !val.is_object() {
+                val = json!({ "action_result": val });
+            }
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("effect".into(), json!(effect));
+                obj.insert("settle_elapsed_ms".into(), json!(settle_elapsed_ms));
+            }
+            let want_snap = args.get("return_snapshot").and_then(|v| v.as_bool()).unwrap_or(false);
+            let want_shot = args.get("return_screenshot").and_then(|v| v.as_bool()).unwrap_or(false);
+            if want_snap && !want_shot {
+                if let Some(s) = settled_snap {
+                    val["post_snapshot"] = s;
+                    return Ok(val);
+                }
+            }
             Ok(attach_post_action_observation(val, args, adapter_ref, ctx, 350))
         }
         "desktop_type" => {
@@ -1118,6 +1491,17 @@ fn exec_single_desktop_step(
             let (bounds, win) = resolve_target_rect(adapter_ref, app, window_id, screen)?;
             let (abs_x, abs_y) = map_normalized_point(bounds.x, bounds.y, bounds.width, bounds.height, nx, ny);
             let vis_ctx = agent_desktop_core::context::CommandContext::default().with_headed(true);
+            let pre_start = std::time::Instant::now();
+            let pre_snap = capture_window_snapshot(adapter_ref, &vis_ctx, app, window_id, true);
+            let pre_snap_ms = pre_start.elapsed().as_millis() as u64;
+            let pre_hash = pre_snap
+                .as_ref()
+                .and_then(|s| s.get("frame_hash").and_then(|v| v.as_str()).map(String::from));
+            if let Some(ref snap) = pre_snap {
+                let target_ctx = guard::hit_test_node(snap, abs_x, abs_y);
+                guard::check_or_err(snap, args, &target_ctx, None)?;
+            }
+
             let mut val = mouse_click::execute(
                 MouseClickArgs {
                     x: abs_x,
@@ -1131,11 +1515,33 @@ fn exec_single_desktop_step(
                 &vis_ctx,
             )
             .map_err(map_err)?;
+            let (effect, settle_elapsed_ms, settled_snap) = settle_click_effect(
+                pre_hash.as_deref(),
+                pre_snap_ms,
+                args,
+                adapter_ref,
+                &vis_ctx,
+                app,
+                window_id,
+            );
+            if !val.is_object() {
+                val = json!({ "action_result": val });
+            }
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("normalized_x".into(), json!(nx));
                 obj.insert("normalized_y".into(), json!(ny));
+                obj.insert("effect".into(), json!(effect));
+                obj.insert("settle_elapsed_ms".into(), json!(settle_elapsed_ms));
                 if let Some(w) = win {
                     obj.insert("target_window_id".into(), json!(w.id));
+                }
+            }
+            let want_snap = args.get("return_snapshot").and_then(|v| v.as_bool()).unwrap_or(false);
+            let want_shot = args.get("return_screenshot").and_then(|v| v.as_bool()).unwrap_or(false);
+            if want_snap && !want_shot {
+                if let Some(s) = settled_snap {
+                    val["post_snapshot"] = s;
+                    return Ok(val);
                 }
             }
             Ok(attach_post_action_observation(val, args, adapter_ref, &vis_ctx, 500))
@@ -1523,8 +1929,23 @@ fn exec_single_desktop_step(
                 }));
             }
 
+            let resume_step = args
+                .get(guard::RESUME_STEP_KEY)
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            let batch_approved_hash = args
+                .get(guard::APPROVED_HASH_KEY)
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            let batch_settle_ms = args.get("settle_ms").cloned();
+            let batch_skip_settle = args.get("skip_settle").cloned();
+
             let mut step_results = Vec::with_capacity(steps.len());
             for (idx, step) in steps.iter().enumerate() {
+                if idx < resume_step {
+                    step_results.push(json!({ "index": idx, "status": "resumed_skip" }));
+                    continue;
+                }
                 let action = step["action"].as_str().unwrap_or_default();
 
                 if action == "wait" {
@@ -1545,6 +1966,7 @@ fn exec_single_desktop_step(
                         "window_id": step.get("window_id").and_then(|v| v.as_str()).or(window_id),
                         "root_ref": step.get("root_ref").cloned().unwrap_or(Value::Null),
                         "text": q,
+                        "near_text": step.get("near_text").cloned().unwrap_or(Value::Null),
                         "role": step.get("role").cloned().unwrap_or(Value::Null),
                         "native_id": step.get("native_id").cloned().unwrap_or(Value::Null),
                         "exact": step.get("exact").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -1556,14 +1978,42 @@ fn exec_single_desktop_step(
                         .and_then(|m| m.get("ref_id")).and_then(|v| v.as_str()).map(String::from);
                     if let Some(ref_id) = matched_ref {
                         let step_headed = step.get("headed").and_then(|v| v.as_bool()).unwrap_or(headed);
-                        let click_args = json!({
+                        let mut click_args = json!({
+                            "app": step.get("app").and_then(|v| v.as_str()).or(app),
+                            "window_id": step.get("window_id").and_then(|v| v.as_str()).or(window_id),
                             "ref_id": ref_id,
                             "headed": step_headed,
                             "return_snapshot": false,
                             "return_screenshot": false
                         });
+                        if let Some(obj) = click_args.as_object_mut() {
+                            if let Some(ref h) = batch_approved_hash {
+                                if idx == resume_step {
+                                    obj.insert(guard::APPROVED_HASH_KEY.into(), json!(h));
+                                }
+                            }
+                            if let Some(v) = step.get("settle_ms").cloned().or_else(|| batch_settle_ms.clone()) {
+                                obj.insert("settle_ms".into(), v);
+                            }
+                            if let Some(v) = step.get("skip_settle").cloned().or_else(|| batch_skip_settle.clone()) {
+                                obj.insert("skip_settle".into(), v);
+                            }
+                        }
                         let step_ctx = agent_desktop_core::context::CommandContext::default().with_headed(step_headed);
-                        let res = exec_single_desktop_step("desktop_click", &click_args, adapter_ref, &step_ctx)?;
+                        let res = match exec_single_desktop_step("desktop_click", &click_args, adapter_ref, &step_ctx) {
+                            Ok(r) => r,
+                            Err(e) => {
+                                let msg = e.to_string();
+                                if let Some(pos) = msg.find(guard::ERROR_PREFIX_BLOCKED) {
+                                    let j = msg[pos + guard::ERROR_PREFIX_BLOCKED.len()..].trim();
+                                    if let Ok(mut pv) = serde_json::from_str::<Value>(j) {
+                                        pv["failed_step_index"] = json!(idx);
+                                        bail!("{}{}", guard::ERROR_PREFIX_BLOCKED, pv);
+                                    }
+                                }
+                                return Err(e);
+                            }
+                        };
                         step_results.push(json!({ "index": idx, "action": "click_text", "text": q, "ref_id": ref_id, "status": "ok", "result": res }));
                     } else if optional {
                         step_results.push(json!({ "index": idx, "action": "click_text", "text": q, "status": "skipped", "matched": false }));
@@ -1624,6 +2074,21 @@ fn exec_single_desktop_step(
                     }
                     obj.insert("return_snapshot".into(), json!(false));
                     obj.insert("return_screenshot".into(), json!(false));
+                    if let Some(ref h) = batch_approved_hash {
+                        if idx == resume_step {
+                            obj.insert(guard::APPROVED_HASH_KEY.into(), json!(h));
+                        }
+                    }
+                    if !obj.contains_key("settle_ms") {
+                        if let Some(ref v) = batch_settle_ms {
+                            obj.insert("settle_ms".into(), v.clone());
+                        }
+                    }
+                    if !obj.contains_key("skip_settle") {
+                        if let Some(ref v) = batch_skip_settle {
+                            obj.insert("skip_settle".into(), v.clone());
+                        }
+                    }
                 }
 
                 let sub_tool = match action {
@@ -1648,6 +2113,17 @@ fn exec_single_desktop_step(
                         "result": res
                     })),
                     Err(e) => {
+                        let msg = e.to_string();
+                        if let Some(pos) = msg.find(guard::ERROR_PREFIX_BLOCKED) {
+                            let j = msg[pos + guard::ERROR_PREFIX_BLOCKED.len()..].trim();
+                            if let Ok(mut pv) = serde_json::from_str::<Value>(j) {
+                                pv["failed_step_index"] = json!(idx);
+                                bail!("{}{}", guard::ERROR_PREFIX_BLOCKED, pv);
+                            }
+                        }
+                        if msg.contains(guard::ERROR_PREFIX_STALE) {
+                            return Err(e);
+                        }
                         bail!(
                             "desktop_batch failed at step[{}] ({}): {} (completed {}/{} steps)",
                             idx,
@@ -1821,5 +2297,37 @@ mod tests {
         assert_eq!(normalize_key_combo("Shift+PgDn"), "Shift+PageDown");
         assert_eq!(normalize_key_combo("Ctrl+Bs"), "Ctrl+Backspace");
         assert_eq!(normalize_key_combo("Spacebar"), "Space");
+    }
+
+    #[test]
+    fn enrich_row_context_attaches_row_text_and_nearby_actions() {
+        let mut snap = json!({
+            "tree": {
+                "role": "List",
+                "children": [
+                    {
+                        "role": "ListItem",
+                        "children": [
+                            { "role": "StaticText", "name": "Order #1024" },
+                            { "ref_id": "@s1:e1", "role": "Button", "name": "View" },
+                            { "ref_id": "@s1:e2", "role": "Button", "name": "Cancel" }
+                        ]
+                    }
+                ]
+            }
+        });
+        enrich_row_context(&mut snap);
+        let btn = &snap["tree"]["children"][0]["children"][1];
+        assert!(btn["row_text"].as_str().unwrap_or("").contains("Order #1024"));
+        let nearby = btn["nearby_actions"].as_array().unwrap();
+        assert_eq!(nearby.len(), 1);
+        assert_eq!(nearby[0]["ref_id"], "@s1:e2");
+    }
+
+    #[test]
+    fn frame_hash_ignores_volatile_clock_ticks() {
+        let a = json!({ "tree": { "role": "Window", "children": [{ "role": "Text", "name": "12:34:56" }] } });
+        let b = json!({ "tree": { "role": "Window", "children": [{ "role": "Text", "name": "12:34:57" }] } });
+        assert_eq!(compute_frame_hash(&a), compute_frame_hash(&b));
     }
 }

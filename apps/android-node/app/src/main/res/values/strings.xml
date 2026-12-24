@@ -92,4 +92,8 @@
     <!-- Logs -->
     <string name="label_live_logs">Live Node Activity</string>
     <string name="logs_ready">Ready.\n</string>
+
+    <!-- UI Sections -->
+    <string name="section_hub_config">Hub Connection</string>
+    <string name="section_permissions">Permissions &amp; System</string>
 </resources>
