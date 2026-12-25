@@ -83,7 +83,6 @@
     <string name="update_dialog_title">Update Available: v%1$s</string>
     <string name="update_dialog_msg">Current: v%1$s\nLatest: v%2$s (%3$s)\n\n%4$s</string>
     <string name="update_btn_github">Update (GitHub)</string>
-    <string name="update_btn_mirror">Mirror (CN)</string>
     <string name="update_btn_later">Later</string>
     <string name="toast_installing_shizuku">Installing v%1$s via Shizuku...</string>
     <string name="toast_installer_opened">Installer opened for v%1$s</string>

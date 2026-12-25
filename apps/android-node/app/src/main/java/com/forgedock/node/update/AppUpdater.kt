@@ -21,13 +21,11 @@ data class UpdateInfo(
     val hasUpdate: Boolean,
     val releaseNotes: String,
     val downloadUrl: String,
-    val mirrorUrl: String,
     val apkSizeBytes: Long
 )
 
 object AppUpdater {
     private const val REPO_LATEST_API = "https://api.github.com/repos/43aquarius/forgedock/releases/latest"
-    private const val MIRROR_APK_URL = "https://dedede.eu.cc/dl/forgedock-android.apk"
     private const val APK_ASSET_NAME = "forgedock-android.apk"
 
     private val apiClient = OkHttpClient.Builder()
@@ -86,7 +84,6 @@ object AppUpdater {
                 hasUpdate = isNewerVersion(latest, current),
                 releaseNotes = notes,
                 downloadUrl = apkUrl,
-                mirrorUrl = MIRROR_APK_URL,
                 apkSizeBytes = apkSize
             )
         }
@@ -107,70 +104,60 @@ object AppUpdater {
     fun downloadApk(
         context: Context,
         info: UpdateInfo,
-        preferMirror: Boolean = false,
         onProgress: (Int) -> Unit
     ): File {
-        val urls = if (preferMirror) {
-            listOf(info.mirrorUrl, info.downloadUrl)
-        } else {
-            listOf(info.downloadUrl, info.mirrorUrl)
-        }
+        val url = info.downloadUrl
         val outDir = context.externalCacheDir ?: context.cacheDir
         val outFile = File(outDir, "forgedock-update-${info.latestVersion}.apk")
-        var lastError: Throwable? = null
-
-        for (url in urls.distinct()) {
-            val tmpFile = File(outDir, "forgedock-update.tmp")
-            try {
-                MeshClientService.appendLog("Downloading update from $url")
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "ForgeDock-Android/${BuildConfig.VERSION_NAME}")
-                    .build()
-                dlClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("Download HTTP ${resp.code}")
-                    }
-                    val body = resp.body ?: throw IllegalStateException("Empty APK body")
-                    val total = body.contentLength().takeIf { it > 0 } ?: info.apkSizeBytes
-                    var downloaded = 0L
-                    var lastPct = -1
-                    body.byteStream().use { input ->
-                        FileOutputStream(tmpFile).use { output ->
-                            val buf = ByteArray(16 * 1024)
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read <= 0) break
-                                output.write(buf, 0, read)
-                                downloaded += read
-                                if (total > 0) {
-                                    val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                                    if (pct != lastPct) {
-                                        lastPct = pct
-                                        onProgress(pct)
-                                    }
+        val tmpFile = File(outDir, "forgedock-update.tmp")
+        try {
+            MeshClientService.appendLog("Downloading update from $url")
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "ForgeDock-Android/${BuildConfig.VERSION_NAME}")
+                .build()
+            dlClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Download HTTP ${resp.code}")
+                }
+                val body = resp.body ?: throw IllegalStateException("Empty APK body")
+                val total = body.contentLength().takeIf { it > 0 } ?: info.apkSizeBytes
+                var downloaded = 0L
+                var lastPct = -1
+                body.byteStream().use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            if (total > 0) {
+                                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(pct)
                                 }
                             }
                         }
                     }
                 }
-                if (tmpFile.length() < 1024 * 512) {
-                    throw IllegalStateException("Downloaded APK too small (${tmpFile.length()} bytes)")
-                }
-                if (outFile.exists()) outFile.delete()
-                if (!tmpFile.renameTo(outFile)) {
-                    tmpFile.copyTo(outFile, overwrite = true)
-                    tmpFile.delete()
-                }
-                onProgress(100)
-                return outFile
-            } catch (t: Throwable) {
-                lastError = t
-                runCatching { tmpFile.delete() }
-                MeshClientService.appendLog("Update download failed ($url): ${t.message}")
             }
+            if (tmpFile.length() < 1024 * 512) {
+                throw IllegalStateException("Downloaded APK too small (${tmpFile.length()} bytes)")
+            }
+            if (outFile.exists()) outFile.delete()
+            if (!tmpFile.renameTo(outFile)) {
+                tmpFile.copyTo(outFile, overwrite = true)
+                tmpFile.delete()
+            }
+            onProgress(100)
+            return outFile
+        } catch (t: Throwable) {
+            runCatching { tmpFile.delete() }
+            MeshClientService.appendLog("Update download failed ($url): ${t.message}")
+            throw IllegalStateException("Update download failed: ${t.message}", t)
         }
-        throw IllegalStateException("All update download sources failed: ${lastError?.message}", lastError)
     }
 
     /**

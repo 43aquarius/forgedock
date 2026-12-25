@@ -83,7 +83,7 @@ ForgeDock extends the same MCP toolset to real Android smartphones via **`forged
   - Automatically blocks payment, transfer, password, OTP, uninstall, and destructive screens (while allowing safe escape actions like Back/Cancel), requiring explicit Hub-side **`ApprovedOnce`** sign-off to proceed.
 - **Reliability & Daily Ops**:
   - Dynamic post-click **Settle** verification (`settle_ms` / `skip_settle`) detects whether a tap actually changed UI state.
-  - Battery temperature thermal throttling guard, Android Keystore AES-GCM encrypted lock-screen auto-unlock, bilingual **Chinese / English** UI, and one-tap GitHub/CN-mirror self-update.
+  - Battery temperature thermal throttling guard, Android Keystore AES-GCM encrypted lock-screen auto-unlock, bilingual **Chinese / English** UI, and one-tap GitHub Release self-update.
 
 ### Connect an Android Phone in 3 Steps
 

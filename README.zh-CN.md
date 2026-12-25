@@ -83,7 +83,7 @@
   - 遇到支付、转账、密码、验证码、卸载、删除等高危页面自动拦截（同时放行返回/取消等安全逃生动作），必须由 Hub 人工点击 **`ApprovedOnce`（批准一次）** 签发单次令牌后才允许执行。
 - **稳定性与日常运维**：
   - 点击后动态 **Settle** 校验（`settle_ms` / `skip_settle`），实时判断操作是否真正触发界面变化。
-  - 电池高温熔断保护、Android Keystore AES-GCM 加密锁屏 PIN 自动解锁、内置 **中文 / 英文** 界面切换，以及 GitHub / 国内镜像一键自更新。
+  - 电池高温熔断保护、Android Keystore AES-GCM 加密锁屏 PIN 自动解锁、内置 **中文 / 英文** 界面切换，以及 GitHub Release 一键自更新。
 
 ### 3 步接入 Android 手机
 

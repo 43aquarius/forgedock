@@ -290,16 +290,13 @@ class MainActivity : AppCompatActivity() {
             .setTitle(getString(R.string.update_dialog_title, info.latestVersion))
             .setMessage(getString(R.string.update_dialog_msg, info.currentVersion, info.latestVersion, sizeStr, notes))
             .setPositiveButton(getString(R.string.update_btn_github)) { _, _ ->
-                startDownloadAndInstall(info, preferMirror = false)
-            }
-            .setNeutralButton(getString(R.string.update_btn_mirror)) { _, _ ->
-                startDownloadAndInstall(info, preferMirror = true)
+                startDownloadAndInstall(info)
             }
             .setNegativeButton(getString(R.string.update_btn_later), null)
             .show()
     }
 
-    private fun startDownloadAndInstall(info: UpdateInfo, preferMirror: Boolean) {
+    private fun startDownloadAndInstall(info: UpdateInfo) {
         if (updateInProgress) return
         updateInProgress = true
         btnCheckUpdate.isEnabled = false
@@ -307,7 +304,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val apkFile = withContext(Dispatchers.IO) {
-                    AppUpdater.downloadApk(this@MainActivity, info, preferMirror) { pct ->
+                    AppUpdater.downloadApk(this@MainActivity, info) { pct ->
                         runOnUiThread {
                             btnCheckUpdate.text = getString(R.string.btn_downloading_ver, info.latestVersion, pct)
                         }
