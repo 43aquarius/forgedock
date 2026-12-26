@@ -2,7 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 
 export type Lang = 'zh' | 'en';
 
-const STORAGE_KEY = 'forgedock_console_lang';
+const STORAGE_KEY = 'praxlink_console_lang';
 
 const MESSAGES = {
   zh: {

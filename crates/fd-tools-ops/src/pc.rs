@@ -23,7 +23,7 @@ fn ps_hidden(script: &str) -> Command {
     c
 }
 
-/// Capture a desktop screenshot and save it under `<workspace>/.forgedock/screenshots/`.
+/// Capture a desktop screenshot and save it under `<workspace>/.praxlink/screenshots/`.
 pub async fn exec_pc_screenshot(workspace_root: &Path, args: &Value) -> Result<String> {
     let return_base64 = args
         .get("return_base64")
@@ -38,7 +38,7 @@ pub async fn exec_pc_screenshot(workspace_root: &Path, args: &Value) -> Result<S
         .and_then(|v| v.as_u64())
         .unwrap_or(fd_core::vision::DEFAULT_JPEG_QUALITY as u64) as u8;
 
-    let shots_dir = workspace_root.join(".forgedock").join("screenshots");
+    let shots_dir = workspace_root.join(".praxlink").join("screenshots");
     tokio::fs::create_dir_all(&shots_dir).await?;
 
     let filename = format!("shot_{}.png", Utc::now().format("%Y%m%d_%H%M%S"));
@@ -110,7 +110,7 @@ pub async fn exec_pc_screenshot(workspace_root: &Path, args: &Value) -> Result<S
     let bytes = tokio::fs::read(&out_path)
         .await
         .context("Screenshot file was not created")?;
-    let rel_path = format!(".forgedock/screenshots/{}", filename);
+    let rel_path = format!(".praxlink/screenshots/{}", filename);
 
     let mut payload = json!({
         "path": rel_path,
@@ -281,7 +281,7 @@ pub async fn exec_pc_notify(args: &Value) -> Result<String> {
     let title = args
         .get("title")
         .and_then(|v| v.as_str())
-        .unwrap_or("ForgeDock");
+        .unwrap_or("PraxLink");
     let message = args["message"]
         .as_str()
         .filter(|s| !s.is_empty())

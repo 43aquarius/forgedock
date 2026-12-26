@@ -104,7 +104,7 @@ impl StdioUpstream {
                 json!({
                     "protocolVersion": "2025-03-26",
                     "capabilities": {},
-                    "clientInfo": { "name": "ForgeDock-Proxy", "version": env!("CARGO_PKG_VERSION") }
+                    "clientInfo": { "name": "PraxLink-Proxy", "version": env!("CARGO_PKG_VERSION") }
                 }),
             )
             .await?;

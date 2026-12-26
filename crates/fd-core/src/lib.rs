@@ -523,7 +523,7 @@ mod tests {
 
     #[test]
     fn redact_secrets_scrubs_urls_headers_signed_queries_and_live_env() {
-        std::env::set_var("FORGEDOCK_TEST_LIVE_SECRET", "LiveEnvSecretValue987654");
+        std::env::set_var("PRAXLINK_TEST_LIVE_SECRET", "LiveEnvSecretValue987654");
         let sample = concat!(
             "postgres://admin:S3cr3tP@ss@db.internal:5432/prod\n",
             "https://storage.example.com/file?X-Amz-Signature=deadbeef123456&key=mysecretkey99&ok=1\n",
@@ -532,7 +532,7 @@ mod tests {
             "leaked=LiveEnvSecretValue987654\n"
         );
         let redacted = redact_secrets(sample);
-        std::env::remove_var("FORGEDOCK_TEST_LIVE_SECRET");
+        std::env::remove_var("PRAXLINK_TEST_LIVE_SECRET");
 
         assert!(redacted.contains("postgres://[REDACTED]@db.internal:5432/prod"));
         assert!(!redacted.contains("S3cr3tP@ss"));

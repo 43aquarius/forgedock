@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "ForgeDockAndroidNode"
+rootProject.name = "PraxLink"
 include(":app")

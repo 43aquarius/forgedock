@@ -787,7 +787,7 @@ async fn process_mcp_request(
             json!({
                 "protocolVersion": "2025-03-26",
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "ForgeDock", "version": env!("CARGO_PKG_VERSION") }
+                "serverInfo": { "name": "PraxLink", "version": env!("CARGO_PKG_VERSION") }
             }),
         ),
         "ping" => JsonRpcResponse::ok(req.id, json!({})),
@@ -1098,7 +1098,7 @@ async fn dispatch_tool(
                 let auto_launch = args.get("auto_launch").and_then(|v| v.as_bool()).unwrap_or(false);
                 let profile_dir = match args.get("profile_dir").and_then(|v| v.as_str()) {
                     Some(rel) => resolve_safe_path(&state.workspace_root, rel).ok(),
-                    None => Some(state.workspace_root.join(format!(".forgedock-browser-profile-{}", port))),
+                    None => Some(state.workspace_root.join(format!(".praxlink-browser-profile-{}", port))),
                 };
                 fd_tools_browser::browser_navigate_and_snapshot_with_opts(
                     fd_tools_browser::BrowserOptions {
@@ -1156,7 +1156,7 @@ async fn dispatch_tool(
                     .unwrap_or(fd_core::vision::DEFAULT_JPEG_QUALITY as u64) as u8;
                 let crop = fd_core::vision::parse_crop_arg(args.get("crop"));
                 let grid = args.get("grid").and_then(|v| v.as_bool()).unwrap_or(false);
-                let env_inline = std::env::var("FORGEDOCK_INLINE_IMAGE_TEXT")
+                let env_inline = std::env::var("PRAXLINK_INLINE_IMAGE_TEXT").or_else(|_| std::env::var("FORGEDOCK_INLINE_IMAGE_TEXT"))
                     .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
                     .unwrap_or(false);
                 let include_base64 = args
@@ -1263,7 +1263,7 @@ mod tests {
             jobs: JobManager::new(None),
             nodes: mesh::NodeRegistry::default(),
             approvals: approval::ApprovalManager::default(),
-            skills: SkillLoader::new(ws.join(".forgedock/skills")),
+            skills: SkillLoader::new(ws.join(".praxlink/skills")),
             mcp_proxy: McpAggregator::default(),
             event_tx,
             vision_gate: Arc::new(fd_core::vision::FrameChangeGate::default()),

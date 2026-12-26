@@ -20,7 +20,7 @@
         android:allowBackup="true"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.ForgeDockNode"
+        android:theme="@style/Theme.PraxLink"
         android:usesCleartextTraffic="true">
 
         <activity

@@ -233,7 +233,7 @@ pub async fn browser_navigate_and_snapshot_with_opts(
     target_url: &str,
 ) -> Result<Value> {
     let profile_dir = opts.profile_dir.unwrap_or_else(|| {
-        PathBuf::from(format!(".forgedock-browser-profile-{}", opts.debug_port))
+        PathBuf::from(format!(".praxlink-browser-profile-{}", opts.debug_port))
     });
 
     let tabs = match list_tabs(opts.debug_port).await {

@@ -28,7 +28,7 @@ class StandaloneServerService : Service() {
     companion object {
         const val ACTION_START = "com.forgedock.node.STANDALONE_START"
         const val ACTION_STOP = "com.forgedock.node.STANDALONE_STOP"
-        private const val NOTIF_CHANNEL_ID = "forgedock_standalone"
+        private const val NOTIF_CHANNEL_ID = "praxlink_standalone"
         private const val NOTIF_ID = 4302
 
         private val _running = MutableStateFlow(false)

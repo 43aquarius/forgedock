@@ -35,7 +35,7 @@
 
 Why PraxLink?
 - **Zero extra API token fees**: Reuse your existing ChatGPT Web or Gemini Web subscription over Streamable HTTP MCP to control your PCs, servers, and Android phones from a single conversation.
-- **Single Rust binary + lightweight Android APK**: The `forgedock` binary bundles the Hub control plane, bilingual React Web Console (`/ui`), SQLite WAL audit log, and native desktop GUI engine (`vercel-labs/agent-desktop`). The companion `praxlink.apk` connects outbound to the same Hub with no root required.
+- **Single Rust binary + lightweight Android APK**: The `praxlink` binary bundles the Hub control plane, bilingual React Web Console (`/ui`), SQLite WAL audit log, and native desktop GUI engine (`vercel-labs/agent-desktop`). The companion `praxlink.apk` connects outbound to the same Hub with no root required.
 - **Zero-trust & safe by default**: Role-scoped token isolation (`admin / mcp / node`), **L0 / L1 / L2** risk tiers, Android **SensitiveScreenGuard** with Hub-signed `ApprovedOnce` approvals, and instant **Emergency Stop (`E-STOP` / `Esc×2`)**.
 
 ---
@@ -63,7 +63,7 @@ Why PraxLink?
 1. **Layer 1 — AI Clients & MCP Hosts**: ChatGPT Web, Gemini Web, Cursor, Claude Desktop, or any Streamable HTTP MCP client connects to `/mcp` using the dedicated `mcp_token` (or shared `token`).
 2. **Layer 2 — PraxLink Hub Control Plane**: Enforces role-scoped Bearer auth (`admin` / `mcp` / `node`), L0/L1/L2 policy & kill-switch checks, Android SensitiveScreenGuard `ApprovedOnce` tokens, SQLite WAL audit logging, upstream stdio MCP proxying, and serves the bilingual Web Console (`/ui`).
 3. **Layer 3 — Cross-Device Execution Nodes**:
-   - **Desktop / Server Nodes** (`forgedock local` or `forgedock node`): Windows, macOS, and Linux hosts executing code, shell, desktop GUI, browser CDP, and Docker tools.
+   - **Desktop / Server Nodes** (`praxlink local` or `praxlink node`): Windows, macOS, and Linux hosts executing code, shell, desktop GUI, browser CDP, and Docker tools.
    - **Android Mobile Nodes** (`praxlink.apk`): Connects outbound over `wss://.../ws/node` to run Shizuku + Accessibility + VirtualDisplay automation using the exact same `desktop_*` / `pc_*` / `ops_*` MCP tool surface.
 
 ---
@@ -87,7 +87,7 @@ PraxLink extends the same MCP toolset to real Android smartphones via **`praxlin
 
 - **Standalone Single-Phone Mode & On-Demand Tunnel Add-ons (~5 MiB Zero-Bloat APK)**:
   - **Zero-download local MCP server**: Built-in pure-Kotlin Streamable HTTP MCP server (`127.0.0.1:8765/mcp` with auto-generated Bearer Token) lets local **Termux** agents (Claude Code, OpenClaw, scripts) or devices over the **official Tailscale app** (`0.0.0.0` bind) control the phone directly—no Hub or public internet required.
-  - **Optional on-demand cloud tunnels (not bundled by default)**: Download, start, stop, and delete **Cloudflare Tunnel** (Quick Tunnel or Named Tunnel), **ngrok**, or **Tailscale Funnel** (`tsbridge`) directly inside the app via Shizuku (`/data/local/tmp/forgedock-addons/`), keeping the default APK tiny (~5 MiB) and memory footprint minimal.
+  - **Optional on-demand cloud tunnels (not bundled by default)**: Download, start, stop, and delete **Cloudflare Tunnel** (Quick Tunnel or Named Tunnel), **ngrok**, or **Tailscale Funnel** (`tsbridge`) directly inside the app via Shizuku (`/data/local/tmp/praxlink-addons/`), keeping the default APK tiny (~5 MiB) and memory footprint minimal.
   - **3-Tab Obsidian UI & Scrollable Live Logs**: Clean segmented tabs (**Hub Mesh / Standalone / Engine**) with a docked, smooth-scrolling live activity terminal (Copy & Clear).
 
 ### Connect an Android Phone in 3 Steps
@@ -123,16 +123,16 @@ Grab the latest release from [**GitHub Releases**](https://github.com/43aquarius
 
 | Platform | Asset | Install / Run |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `forgedock.exe` | Run directly in PowerShell / Terminal |
-| **macOS (Apple Silicon / Intel)** | `forgedock-macos.tar.gz` | `tar -xzf forgedock-macos.tar.gz && chmod +x forgedock` |
-| **Linux (x64)** | `forgedock-linux.tar.gz` | `tar -xzf forgedock-linux.tar.gz && chmod +x forgedock` |
+| **Windows (x64)** | `praxlink.exe` | Run directly in PowerShell / Terminal |
+| **macOS (Apple Silicon / Intel)** | `praxlink-macos.tar.gz` | `tar -xzf praxlink-macos.tar.gz && chmod +x praxlink` |
+| **Linux (x64)** | `praxlink-linux.tar.gz` | `tar -xzf praxlink-linux.tar.gz && chmod +x praxlink` |
 | **Android (8.0+ / API 26+)** | `praxlink.apk` | Sideload APK onto your Android phone & connect to Hub |
 
 ### 2. Start PraxLink Locally
 
 **Windows (PowerShell):**
 ```powershell
-.\forgedock.exe local `
+.\praxlink.exe local `
   --workspace "C:\path\to\your\project" `
   --listen 127.0.0.1:8765 `
   --token "replace-with-your-secret-token"
@@ -140,7 +140,7 @@ Grab the latest release from [**GitHub Releases**](https://github.com/43aquarius
 
 **macOS / Linux:**
 ```bash
-./forgedock local \
+./praxlink local \
   --workspace ~/projects/my-app \
   --listen 127.0.0.1:8765 \
   --token "replace-with-your-secret-token"
@@ -151,9 +151,9 @@ Add `--auto-split-tokens` (or explicit `--mcp-token` / `--node-token`) to isolat
 ```text
 PraxLink v0.1.27 (Local Mode · Embedded Desktop GUI)
   PID       : 18420
-  Binary    : /path/to/forgedock
+  Binary    : /path/to/praxlink
   Workspace : /path/to/your/project
-  Database  : /path/to/your/project/.forgedock/forgedock.db
+  Database  : /path/to/your/project/.praxlink/praxlink.db
   MCP HTTP  : http://127.0.0.1:8765/mcp
   Console   : http://127.0.0.1:8765/ui
   Health    : http://127.0.0.1:8765/health
@@ -185,7 +185,7 @@ Configure the MCP Server in your AI client:
 ```json
 {
   "mcpServers": {
-    "forgedock": {
+    "praxlink": {
       "url": "http://127.0.0.1:8765/mcp",
       "headers": {
         "Authorization": "Bearer replace-with-your-secret-token"
@@ -203,7 +203,7 @@ Control your Windows/macOS workstation, cloud Linux servers, and Android smartph
 
 **1. Start the Hub (on a VPS or LAN host with role-scoped tokens):**
 ```bash
-./forgedock hub \
+./praxlink hub \
   --listen 0.0.0.0:8765 \
   --token "hub-admin-secret" \
   --mcp-token "ai-client-mcp-secret" \
@@ -212,7 +212,7 @@ Control your Windows/macOS workstation, cloud Linux servers, and Android smartph
 
 **2. Attach any workstation or Linux server as a Node:**
 ```bash
-./forgedock node \
+./praxlink node \
   --hub "wss://hub.example.com/ws/node" \
   --id "prod-linux-01" \
   --token "mesh-node-secret" \
@@ -240,9 +240,9 @@ Control your Windows/macOS workstation, cloud Linux servers, and Android smartph
 
 Launch with `--mcp-config mcp.json`. Proxied tools are namespaced as `mcp_<server>__<tool>` alongside PraxLink's 41 built-in tools.
 
-### Reusable Skills (`--skills-dir`, default `.forgedock/skills`)
+### Reusable Skills (`--skills-dir`, default `.praxlink/skills`)
 
-Store Markdown SOPs or domain playbooks in `.forgedock/skills/<name>/SKILL.md`. AI clients discover them via `skill_list` and load full instructions on demand via `skill_load`.
+Store Markdown SOPs or domain playbooks in `.praxlink/skills/<name>/SKILL.md`. AI clients discover them via `skill_list` and load full instructions on demand via `skill_load`.
 
 ---
 
@@ -339,7 +339,7 @@ PraxLink ships with **41 native tools** across 5 domains. Risk levels: **L0** (r
 - **L0 / L1 / L2 Risk Tiers & HITL**: Read-only tools (`L0`) run immediately; reversible mutations (`L1`) are audited in real time; destructive tools (`L2`, including `fs_delete`, `pc_process_kill`, `desktop_close_app`, `ops_docker_action stop/remove`, and dangerous `shell_exec` regexes) pause for Web Console approval.
 - **Android SensitiveScreenGuard**: Fail-closed inspection of sensitive Android UI pages & tap targets (`hitTestNode`). Bypass requires a single-use, Hub-issued **`ApprovedOnce`** guard token—cannot be self-approved by the AI client.
 - **Emergency Stop (`E-STOP` / `Esc×2`)**: Instantly kills all running background jobs, rejects all pending approvals, and blocks every L1/L2 call until explicitly resumed.
-- **Workspace Path Jail & SQLite WAL Audit**: All `fs_*` operations canonicalize paths inside `--workspace`; every invocation, approval, and job lifecycle event is logged in `.forgedock/forgedock.db`.
+- **Workspace Path Jail & SQLite WAL Audit**: All `fs_*` operations canonicalize paths inside `--workspace`; every invocation, approval, and job lifecycle event is logged in `.praxlink/praxlink.db`.
 
 ---
 
@@ -349,19 +349,19 @@ PraxLink ships with **41 native tools** across 5 domains. Risk levels: **L0** (r
 
 ```bash
 # All-in-one local Hub + embedded Local Node
-forgedock local \
+praxlink local \
   --workspace <DIR> \
   --listen 127.0.0.1:8765 \
   --token <ADMIN_TOKEN> \
   [--mcp-token <MCP_TOKEN>] \
   [--node-token <NODE_TOKEN>] \
   [--auto-split-tokens] \
-  [--skills-dir .forgedock/skills] \
+  [--skills-dir .praxlink/skills] \
   [--mcp-config <FILE>] \
   [--enable-desktop]
 
 # Standalone central Hub (for multi-node & Android mesh)
-forgedock hub \
+praxlink hub \
   --listen 0.0.0.0:8765 \
   --token <ADMIN_TOKEN> \
   [--mcp-token <MCP_TOKEN>] \
@@ -369,7 +369,7 @@ forgedock hub \
   [--auto-split-tokens]
 
 # Remote Execution Node connecting to a Hub
-forgedock node \
+praxlink node \
   --hub wss://<HOST>/ws/node \
   --id <NODE_ID> \
   --token <NODE_TOKEN> \
@@ -382,14 +382,14 @@ Requires **Rust 1.80+**, **Node.js 20+** (for the embedded Web Console), and **J
 
 ```bash
 git clone https://github.com/43aquarius/praxlink.git
-cd forgedock
+cd praxlink
 
 # 1. Build embedded bilingual Web Console
 cd apps/console && npm ci && npm run build && cd ../..
 
 # 2. Build unified PraxLink Rust binary
-cargo build --release -p forgedock-cli
-# Output: target/release/forgedock (or forgedock.exe on Windows)
+cargo build --release -p praxlink-cli
+# Output: target/release/praxlink (or praxlink.exe on Windows)
 
 # 3. (Optional) Build Android Node APK
 cd apps/android-node && ./gradlew assembleRelease

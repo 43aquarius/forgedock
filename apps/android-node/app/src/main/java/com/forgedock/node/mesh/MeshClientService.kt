@@ -363,7 +363,7 @@ class MeshClientService : Service() {
     private fun acquireShortWakeLock(tag: String, timeoutMs: Long): PowerManager.WakeLock? {
         return runCatching {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ForgeDock:$tag").apply {
+            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PraxLink:$tag").apply {
                 setReferenceCounted(false)
                 acquire(timeoutMs)
             }
@@ -504,7 +504,7 @@ class MeshClientService : Service() {
                     })
                     activeWs = ws
 
-                    // Periodic ForgeDock Heartbeat + inbound zombie detection + Accessibility policy + watchdog refresh
+                    // Periodic PraxLink Heartbeat + inbound zombie detection + Accessibility policy + watchdog refresh
                     val hbJob = launch {
                         var tickCount = 0
                         while (isActive && !closedSignal.isCompleted) {

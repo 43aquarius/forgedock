@@ -35,7 +35,7 @@
 
 为什么选择 PraxLink？
 - **零额外 API Token 账单**：直接复用已有的 ChatGPT / Gemini 网页版订阅，在一个对话里统一调度 PC、云主机和 Android 手机。
-- **单二进制 + 轻量 Android APK**：单个 `forgedock` 二进制完整内嵌 Hub 控制面、中英双语 Web 控制台（`/ui`）、SQLite WAL 审计库与原生桌面 GUI 引擎（`vercel-labs/agent-desktop`）；手机端安装 `praxlink.apk` 即可免 Root 出站接入。
+- **单二进制 + 轻量 Android APK**：单个 `praxlink` 二进制完整内嵌 Hub 控制面、中英双语 Web 控制台（`/ui`）、SQLite WAL 审计库与原生桌面 GUI 引擎（`vercel-labs/agent-desktop`）；手机端安装 `praxlink.apk` 即可免 Root 出站接入。
 - **默认零信任安全可控**：三角色 Token 隔离（`admin / mcp / node`）、**L0 / L1 / L2** 分级审批、Android **敏感页面拦截（SensitiveScreenGuard）** 与 Hub 签发 `ApprovedOnce` 放行，以及一键/双按 `Esc` **全局急停（E-STOP）**。
 
 ---
@@ -63,7 +63,7 @@
 1. **第一层 — AI 客户端 / MCP Host**：ChatGPT 网页版、Gemini 网页版、Cursor、Claude Desktop 等通过 Bearer `mcp_token`（或共享 `token`）接入 `/mcp`。
 2. **第二层 — PraxLink Hub 控制面**：执行三角色鉴权（`admin` / `mcp` / `node`）、L0/L1/L2 风险策略与急停拦截、Android 敏感屏 `ApprovedOnce` 令牌签发、SQLite WAL 审计落盘、上游 stdio MCP 代理，并托管双语 Web 控制台（`/ui`）。
 3. **第三层 — 跨设备执行节点**：
-   - **桌面与服务器节点**（`forgedock local` / `forgedock node`）：运行在 Windows、macOS、Linux 上，提供代码、Shell、桌面 GUI、CDP 与 Docker 能力。
+   - **桌面与服务器节点**（`praxlink local` / `praxlink node`）：运行在 Windows、macOS、Linux 上，提供代码、Shell、桌面 GUI、CDP 与 Docker 能力。
    - **Android 手机节点**（`praxlink.apk`）：通过 `wss://.../ws/node` 反向出站连接 Hub，复用同一套 `desktop_*` / `pc_*` / `ops_*` MCP 工具协议。
 
 ---
@@ -87,7 +87,7 @@
 
 - **纯单台手机模式 + 按需可选穿透组件（默认 ~5 MiB 零膨胀）**：
   - **零下载本机 MCP 服务**：内置纯 Kotlin 轻量 Streamable HTTP MCP 服务（`127.0.0.1:8765/mcp`，自动生成随机 Bearer Token），无需外部 Hub 或公网即可直接对接手机本机 **Termux**（Claude Code / OpenClaw / 脚本）；开启局域网监听（`0.0.0.0`）后可零下载直连 **官方 Tailscale App**。
-  - **可选公网穿透按需下载（默认不内置）**：软件内按需一键下载、启停与彻底删除 **Cloudflare Tunnel**（免账号 Quick Tunnel / Token 模式）、**ngrok**（Authtoken / 固定域名）与 **Tailscale Funnel**（`tsbridge`），经 Shizuku 落盘到 `/data/local/tmp/forgedock-addons/` 运行，默认保持极小 APK 体积与低内存占用。
+  - **可选公网穿透按需下载（默认不内置）**：软件内按需一键下载、启停与彻底删除 **Cloudflare Tunnel**（免账号 Quick Tunnel / Token 模式）、**ngrok**（Authtoken / 固定域名）与 **Tailscale Funnel**（`tsbridge`），经 Shizuku 落盘到 `/data/local/tmp/praxlink-addons/` 运行，默认保持极小 APK 体积与低内存占用。
   - **3 栏分段暗黑工作台 + 可翻动实时日志**：全新 **Hub 组网 / 单机穿透 / 引擎与系统** 三栏切换，底部常驻可自由翻动、一键复制/清空的实时活动终端。
 
 ### 3 步接入 Android 手机
@@ -123,16 +123,16 @@
 
 | 平台 | 下载文件 | 安装 / 运行 |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `forgedock.exe` | 下载后直接在 PowerShell / 终端运行 |
-| **macOS (Apple Silicon / Intel)** | `forgedock-macos.tar.gz` | `tar -xzf forgedock-macos.tar.gz && chmod +x forgedock` |
-| **Linux (x64)** | `forgedock-linux.tar.gz` | `tar -xzf forgedock-linux.tar.gz && chmod +x forgedock` |
+| **Windows (x64)** | `praxlink.exe` | 下载后直接在 PowerShell / 终端运行 |
+| **macOS (Apple Silicon / Intel)** | `praxlink-macos.tar.gz` | `tar -xzf praxlink-macos.tar.gz && chmod +x praxlink` |
+| **Linux (x64)** | `praxlink-linux.tar.gz` | `tar -xzf praxlink-linux.tar.gz && chmod +x praxlink` |
 | **Android (8.0+ / API 26+)** | `praxlink.apk` | 安装到手机后配置 Hub 地址与 Node Token 接入 |
 
 ### 2. 本地一键启动
 
 **Windows（PowerShell）：**
 ```powershell
-.\forgedock.exe local `
+.\praxlink.exe local `
   --workspace "C:\path\to\your\project" `
   --listen 127.0.0.1:8765 `
   --token "replace-with-your-secret-token"
@@ -140,7 +140,7 @@
 
 **macOS / Linux：**
 ```bash
-./forgedock local \
+./praxlink local \
   --workspace ~/projects/my-app \
   --listen 127.0.0.1:8765 \
   --token "replace-with-your-secret-token"
@@ -151,9 +151,9 @@
 ```text
 PraxLink v0.1.27 (Local Mode · Embedded Desktop GUI)
   PID       : 18420
-  Binary    : /path/to/forgedock
+  Binary    : /path/to/praxlink
   Workspace : /path/to/your/project
-  Database  : /path/to/your/project/.forgedock/forgedock.db
+  Database  : /path/to/your/project/.praxlink/praxlink.db
   MCP HTTP  : http://127.0.0.1:8765/mcp
   Console   : http://127.0.0.1:8765/ui
   Health    : http://127.0.0.1:8765/health
@@ -185,7 +185,7 @@ cloudflared tunnel --url http://127.0.0.1:8765
 ```json
 {
   "mcpServers": {
-    "forgedock": {
+    "praxlink": {
       "url": "http://127.0.0.1:8765/mcp",
       "headers": {
         "Authorization": "Bearer replace-with-your-secret-token"
@@ -203,7 +203,7 @@ cloudflared tunnel --url http://127.0.0.1:8765
 
 **1. 在云服务器或局域网主机启动 Hub（推荐三角色隔离）：**
 ```bash
-./forgedock hub \
+./praxlink hub \
   --listen 0.0.0.0:8765 \
   --token "hub-admin-secret" \
   --mcp-token "ai-client-mcp-secret" \
@@ -212,7 +212,7 @@ cloudflared tunnel --url http://127.0.0.1:8765
 
 **2. 在其他电脑或服务器上接入 Node：**
 ```bash
-./forgedock node \
+./praxlink node \
   --hub "wss://hub.example.com/ws/node" \
   --id "prod-linux-01" \
   --token "mesh-node-secret" \
@@ -240,9 +240,9 @@ cloudflared tunnel --url http://127.0.0.1:8765
 
 启动时传入 `--mcp-config mcp.json`，代理工具将自动以 `mcp_<server>__<tool>` 暴露在同一个 `/mcp` 端点下。
 
-### 可复用 Markdown 技能库（`--skills-dir`，默认 `.forgedock/skills`）
+### 可复用 Markdown 技能库（`--skills-dir`，默认 `.praxlink/skills`）
 
-将操作手册保存为 `.forgedock/skills/<名称>/SKILL.md`，AI 可通过 `skill_list` 发现并通过 `skill_load` 按需加载。
+将操作手册保存为 `.praxlink/skills/<名称>/SKILL.md`，AI 可通过 `skill_list` 发现并通过 `skill_load` 按需加载。
 
 ---
 
@@ -339,7 +339,7 @@ cloudflared tunnel --url http://127.0.0.1:8765
 - **L0 / L1 / L2 风险分级审批**：只读工具自动放行，写操作实时审计，高危操作（如 `fs_delete`、`pc_process_kill`、`desktop_close_app`、`ops_docker_action stop/remove` 及高危 Shell 命令）自动暂停等待控制台人工审批。
 - **Android 敏感屏护栏（SensitiveScreenGuard）**：默认 Fail-Closed 检查敏感页面与坐标命中控件（`hitTestNode`），只有经 Hub 人工点击 **`ApprovedOnce`** 签发的单次令牌才能放行，AI 客户端无法自行绕过。
 - **全局急停（`E-STOP` / `Esc×2`）**：立即终止所有运行中的后台任务、拒绝所有待审批请求，并阻断后续一切 L1/L2 变更操作直至人工恢复。
-- **工作区路径沙箱与 SQLite WAL 审计**：`fs_*` 全链路规范化路径防逃逸；所有调用、审批决定与任务事件均持久化到 `.forgedock/forgedock.db`。
+- **工作区路径沙箱与 SQLite WAL 审计**：`fs_*` 全链路规范化路径防逃逸；所有调用、审批决定与任务事件均持久化到 `.praxlink/praxlink.db`。
 
 ---
 
@@ -349,19 +349,19 @@ cloudflared tunnel --url http://127.0.0.1:8765
 
 ```bash
 # 本地一体化模式（Hub + 内嵌本地 Node）
-forgedock local \
+praxlink local \
   --workspace <DIR> \
   --listen 127.0.0.1:8765 \
   --token <ADMIN_TOKEN> \
   [--mcp-token <MCP_TOKEN>] \
   [--node-token <NODE_TOKEN>] \
   [--auto-split-tokens] \
-  [--skills-dir .forgedock/skills] \
+  [--skills-dir .praxlink/skills] \
   [--mcp-config <FILE>] \
   [--enable-desktop]
 
 # 独立中心 Hub（多节点与 Android 组网）
-forgedock hub \
+praxlink hub \
   --listen 0.0.0.0:8765 \
   --token <ADMIN_TOKEN> \
   [--mcp-token <MCP_TOKEN>] \
@@ -369,7 +369,7 @@ forgedock hub \
   [--auto-split-tokens]
 
 # 远端执行节点
-forgedock node \
+praxlink node \
   --hub wss://<HOST>/ws/node \
   --id <NODE_ID> \
   --token <NODE_TOKEN> \
@@ -382,14 +382,14 @@ forgedock node \
 
 ```bash
 git clone https://github.com/43aquarius/praxlink.git
-cd forgedock
+cd praxlink
 
 # 1. 构建内嵌中英双语 Web 控制台
 cd apps/console && npm ci && npm run build && cd ../..
 
 # 2. 编译单二进制 PraxLink
-cargo build --release -p forgedock-cli
-# 产物：target/release/forgedock（Windows 为 forgedock.exe）
+cargo build --release -p praxlink-cli
+# 产物：target/release/praxlink（Windows 为 praxlink.exe）
 
 # 3. （可选）构建 Android 节点 APK
 cd apps/android-node && ./gradlew assembleRelease

@@ -44,7 +44,7 @@ object AppUpdater {
         val req = Request.Builder()
             .url(REPO_LATEST_API)
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "ForgeDock-Android/${BuildConfig.VERSION_NAME}")
+            .header("User-Agent", "PraxLink-Android/${BuildConfig.VERSION_NAME}")
             .build()
 
         apiClient.newCall(req).execute().use { resp ->
@@ -109,13 +109,13 @@ object AppUpdater {
     ): File {
         val url = info.downloadUrl
         val outDir = context.externalCacheDir ?: context.cacheDir
-        val outFile = File(outDir, "forgedock-update-${info.latestVersion}.apk")
-        val tmpFile = File(outDir, "forgedock-update.tmp")
+        val outFile = File(outDir, "praxlink-update-${info.latestVersion}.apk")
+        val tmpFile = File(outDir, "praxlink-update.tmp")
         try {
             MeshClientService.appendLog("Downloading update from $url")
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "ForgeDock-Android/${BuildConfig.VERSION_NAME}")
+                .header("User-Agent", "PraxLink-Android/${BuildConfig.VERSION_NAME}")
                 .build()
             dlClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {

@@ -60,7 +60,7 @@ sealed class AddonStatus {
 }
 
 object AddonManager {
-    private const val ADDON_DIR = "/data/local/tmp/forgedock-addons"
+    private const val ADDON_DIR = "/data/local/tmp/praxlink-addons"
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)

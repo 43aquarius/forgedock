@@ -59,7 +59,7 @@ object ShizukuManager {
             ComponentName(context.packageName, ShizukuUserService::class.java.name)
         )
             .daemon(false)
-            .processNameSuffix("forgedock_shizuku")
+            .processNameSuffix("praxlink_shizuku")
             .debuggable(BuildConfig.DEBUG)
             .version(BuildConfig.VERSION_CODE)
 

@@ -499,7 +499,7 @@ mod tests {
     fn extract_and_compress_mcp_image_strips_base64_and_returns_jpeg() {
         let png = make_solid_png(1600, 900, [40, 120, 200]);
         let raw_json = json!({
-            "path": ".forgedock/screenshots/shot.png",
+            "path": ".praxlink/screenshots/shot.png",
             "status": "ok",
             "base64": BASE64.encode(&png)
         })

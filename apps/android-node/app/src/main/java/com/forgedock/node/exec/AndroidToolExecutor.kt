@@ -180,7 +180,7 @@ class AndroidToolExecutor(private val context: Context) {
         var lastError: Throwable? = null
         for (flags in candidateFlags) {
             val attempt = runCatching {
-                dm.createVirtualDisplay("ForgeDockVirtual", vw, vh, vdpi, reader.surface, flags)
+                dm.createVirtualDisplay("PraxLinkVirtual", vw, vh, vdpi, reader.surface, flags)
             }
             val vd = attempt.getOrNull()
             if (vd != null) {
@@ -1829,12 +1829,12 @@ class AndroidToolExecutor(private val context: Context) {
     }
 
     private fun execNotify(args: JSONObject): String {
-        val title = args.optString("title", "ForgeDock")
+        val title = args.optString("title", "PraxLink")
         val body = args.optString("body", "")
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val chId = "forgedock_alerts"
+        val chId = "praxlink_alerts"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(NotificationChannel(chId, "ForgeDock Alerts", NotificationManager.IMPORTANCE_HIGH))
+            nm.createNotificationChannel(NotificationChannel(chId, "PraxLink Alerts", NotificationManager.IMPORTANCE_HIGH))
         }
         val n = NotificationCompat.Builder(context, chId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
@@ -1878,7 +1878,7 @@ class AndroidToolExecutor(private val context: Context) {
         Handler(Looper.getMainLooper()).post {
             runCatching {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("ForgeDock", text))
+                cm.setPrimaryClip(ClipData.newPlainText("PraxLink", text))
             }
             latch.countDown()
         }

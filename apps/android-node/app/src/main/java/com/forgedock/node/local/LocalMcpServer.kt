@@ -245,7 +245,7 @@ class LocalMcpServer(private val context: Context) {
         if (auth.startsWith("Bearer ", ignoreCase = true) && auth.substring(7).trim() == expectedToken) {
             return true
         }
-        if (headers["x-forgedock-token"] == expectedToken) return true
+        if (headers["x-praxlink-token"] == expectedToken || headers["x-forgedock-token"] == expectedToken) return true
         for (pair in query.split('&')) {
             val eq = pair.indexOf('=')
             if (eq > 0 && pair.substring(0, eq) == "token") {
@@ -283,7 +283,7 @@ class LocalMcpServer(private val context: Context) {
         sb.append("Content-Type: ").append(contentType).append("\r\n")
         sb.append("Content-Length: ").append(body.size).append("\r\n")
         sb.append("Access-Control-Allow-Origin: *\r\n")
-        sb.append("Access-Control-Allow-Headers: Authorization, Content-Type, X-ForgeDock-Token, Mcp-Session-Id\r\n")
+        sb.append("Access-Control-Allow-Headers: Authorization, Content-Type, X-PraxLink-Token, Mcp-Session-Id\r\n")
         sb.append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
         sb.append("Connection: close\r\n\r\n")
         out.write(sb.toString().toByteArray(Charsets.US_ASCII))

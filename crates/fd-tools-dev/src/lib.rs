@@ -50,7 +50,7 @@ async fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
     let parent = target
         .parent()
         .context("atomic_write target has no parent directory")?;
-    let tmp_name = format!(".forgedock.tmp.{}", uuid::Uuid::new_v4().simple());
+    let tmp_name = format!(".praxlink.tmp.{}", uuid::Uuid::new_v4().simple());
     let tmp_path = parent.join(tmp_name);
 
     let write_res = async {
@@ -396,7 +396,7 @@ mod tests {
 
         exec_fs_write(
             &tmp,
-            &json!({"path": "nested/hello.rs", "content": "fn main() {\n    println!(\"ForgeDock\");\n}\n"}),
+            &json!({"path": "nested/hello.rs", "content": "fn main() {\n    println!(\"PraxLink\");\n}\n"}),
         )
         .await
         .unwrap();
@@ -404,7 +404,7 @@ mod tests {
         let glob_out = exec_fs_glob(&tmp, &json!({"pattern": "**/*.rs"})).await.unwrap();
         assert!(glob_out.contains("nested/hello.rs"));
 
-        let grep_out = exec_fs_grep(&tmp, &json!({"pattern": "ForgeDock"})).await.unwrap();
+        let grep_out = exec_fs_grep(&tmp, &json!({"pattern": "PraxLink"})).await.unwrap();
         assert!(grep_out.contains("nested/hello.rs:2:"));
 
         exec_fs_delete(&tmp, &json!({"path": "nested/hello.rs"})).await.unwrap();
@@ -440,7 +440,7 @@ foo
         let leftover: Vec<_> = std::fs::read_dir(&tmp)
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().starts_with(".forgedock.tmp."))
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".praxlink.tmp."))
             .collect();
         assert!(leftover.is_empty());
 
@@ -476,11 +476,11 @@ foo
         std::fs::create_dir_all(&tmp).unwrap();
         let jm = job::JobManager::new(None);
 
-        let res = jm.spawn_and_wait("echo hello_forgedock", &tmp, 5).await.unwrap();
+        let res = jm.spawn_and_wait("echo hello_praxlink", &tmp, 5).await.unwrap();
         assert_eq!(res["status"], "exited");
         let job_id = res["job_id"].as_str().unwrap().to_string();
         let polled = jm.poll(&job_id, 0).await.unwrap();
-        assert!(polled.to_string().contains("hello_forgedock"));
+        assert!(polled.to_string().contains("hello_praxlink"));
 
         let long_cmd = if cfg!(windows) { "ping -n 30 127.0.0.1" } else { "sleep 30" };
         let running = jm.spawn_and_wait(long_cmd, &tmp, 1).await.unwrap();

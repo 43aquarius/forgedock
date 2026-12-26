@@ -154,7 +154,7 @@ pub fn core_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "cluster_list_nodes",
-            "description": "List all connected ForgeDock nodes, their OS, status, and capabilities.",
+            "description": "List all connected PraxLink nodes, their OS, status, and capabilities.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
@@ -182,7 +182,7 @@ pub fn core_tool_schemas() -> Vec<Value> {
                     "url": { "type": "string" },
                     "debug_port": { "type": "integer", "default": 9222 },
                     "auto_launch": { "type": "boolean", "default": false, "description": "Automatically launch local Edge/Chrome with remote debugging if port is not listening" },
-                    "profile_dir": { "type": "string", "description": "Optional browser user-data-dir inside workspace (default: .forgedock-browser-profile)" }
+                    "profile_dir": { "type": "string", "description": "Optional browser user-data-dir inside workspace (default: .praxlink-browser-profile)" }
                 },
                 "required": ["url"]
             }
@@ -295,7 +295,7 @@ pub fn core_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "pc_screenshot",
-            "description": "Capture the desktop screen to a PNG under .forgedock/screenshots/ and return a downscaled JPEG directly as MCP ImageContent (with change-gated frame_seq/changed/diff_score metadata).",
+            "description": "Capture the desktop screen to a PNG under .praxlink/screenshots/ and return a downscaled JPEG directly as MCP ImageContent (with change-gated frame_seq/changed/diff_score metadata).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -340,7 +340,7 @@ pub fn core_tool_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "node": { "type": "string" },
-                    "title": { "type": "string", "default": "ForgeDock" },
+                    "title": { "type": "string", "default": "PraxLink" },
                     "message": { "type": "string" }
                 },
                 "required": ["message"]

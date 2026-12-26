@@ -46,12 +46,12 @@ fn main() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running ForgeDock desktop application");
+        .expect("error while running PraxLink desktop application");
 }
 
 /// Subscribe to Hub SSE `/api/events` and fire native OS notifications on L2 approval requests.
 async fn listen_l2_approvals(app: tauri::AppHandle) {
-    let hub_url = std::env::var("FORGEDOCK_HUB_URL")
+    let hub_url = std::env::var("PRAXLINK_HUB_URL").or_else(|_| std::env::var("FORGEDOCK_HUB_URL"))
         .unwrap_or_else(|_| "http://127.0.0.1:8765".to_string());
     let sse_url = format!("{}/api/events", hub_url.trim_end_matches('/'));
     let client = reqwest::Client::new();

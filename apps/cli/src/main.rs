@@ -18,7 +18,7 @@ use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
 #[command(
-    name = "forgedock",
+    name = "praxlink",
     version,
     about = "Engineering-grade Multi-Node MCP Runtime"
 )]
@@ -35,18 +35,18 @@ enum Commands {
         #[arg(long, default_value = "127.0.0.1:8765")]
         listen: SocketAddr,
         /// Admin token for Hub management APIs (`/api/*`) and fallback default for MCP & Node
-        #[arg(long, env = "FORGEDOCK_TOKEN", default_value = "dev-token-change-me")]
+        #[arg(long, env = "PRAXLINK_TOKEN", default_value = "dev-token-change-me")]
         token: String,
         /// Optional dedicated token for AI MCP clients (`/mcp` & `/mcp/{token}`). Cannot call `/api/*`.
-        #[arg(long, env = "FORGEDOCK_MCP_TOKEN")]
+        #[arg(long, env = "PRAXLINK_MCP_TOKEN")]
         mcp_token: Option<String>,
         /// Optional dedicated token for remote nodes (`/ws/node`). Cannot call `/mcp` or `/api/*`.
-        #[arg(long, env = "FORGEDOCK_NODE_TOKEN")]
+        #[arg(long, env = "PRAXLINK_NODE_TOKEN")]
         node_token: Option<String>,
         /// Auto-generate distinct random MCP and Node tokens at startup if not explicitly provided
         #[arg(long, default_value_t = false)]
         auto_split_tokens: bool,
-        #[arg(long, default_value = ".forgedock/skills")]
+        #[arg(long, default_value = ".praxlink/skills")]
         skills_dir: PathBuf,
         /// Optional JSON file listing upstream stdio MCP servers to mount ({"mcpServers": {...}})
         #[arg(long)]
@@ -59,18 +59,18 @@ enum Commands {
         #[arg(long, default_value = "0.0.0.0:8765")]
         listen: SocketAddr,
         /// Admin token for Hub management APIs (`/api/*`) and fallback default for MCP & Node
-        #[arg(long, env = "FORGEDOCK_TOKEN")]
+        #[arg(long, env = "PRAXLINK_TOKEN")]
         token: String,
         /// Optional dedicated token for AI MCP clients (`/mcp` & `/mcp/{token}`). Cannot call `/api/*`.
-        #[arg(long, env = "FORGEDOCK_MCP_TOKEN")]
+        #[arg(long, env = "PRAXLINK_MCP_TOKEN")]
         mcp_token: Option<String>,
         /// Optional dedicated token for remote nodes (`/ws/node`). Cannot call `/mcp` or `/api/*`.
-        #[arg(long, env = "FORGEDOCK_NODE_TOKEN")]
+        #[arg(long, env = "PRAXLINK_NODE_TOKEN")]
         node_token: Option<String>,
         /// Auto-generate distinct random MCP and Node tokens at startup if not explicitly provided
         #[arg(long, default_value_t = false)]
         auto_split_tokens: bool,
-        #[arg(long, default_value = ".forgedock/skills")]
+        #[arg(long, default_value = ".praxlink/skills")]
         skills_dir: PathBuf,
         /// Optional JSON file listing upstream stdio MCP servers to mount ({"mcpServers": {...}})
         #[arg(long)]
@@ -86,8 +86,8 @@ enum Commands {
         id: String,
         #[arg(long, default_value = ".")]
         workspace: PathBuf,
-        /// Node mesh token (reads FORGEDOCK_NODE_TOKEN, falling back to FORGEDOCK_TOKEN)
-        #[arg(long, env = "FORGEDOCK_NODE_TOKEN")]
+        /// Node mesh token (reads PRAXLINK_NODE_TOKEN / PRAXLINK_TOKEN, with legacy FORGEDOCK_* fallback)
+        #[arg(long, env = "PRAXLINK_NODE_TOKEN")]
         token: Option<String>,
     },
 }
@@ -220,13 +220,13 @@ async fn main() -> Result<()> {
             let resolved_token = token
                 .filter(|s| !s.trim().is_empty())
                 .or_else(|| {
-                    std::env::var("FORGEDOCK_TOKEN")
+                    std::env::var("PRAXLINK_TOKEN").or_else(|_| std::env::var("FORGEDOCK_NODE_TOKEN")).or_else(|_| std::env::var("FORGEDOCK_TOKEN"))
                         .ok()
                         .filter(|s| !s.trim().is_empty())
                 })
                 .ok_or_else(|| {
                     anyhow!(
-                        "Missing node token: pass --token or set FORGEDOCK_NODE_TOKEN (or legacy FORGEDOCK_TOKEN)"
+                        "Missing node token: pass --token or set PRAXLINK_NODE_TOKEN (or PRAXLINK_TOKEN)"
                     )
                 })?;
             let ws = normalize_workspace(workspace)?;
@@ -236,7 +236,7 @@ async fn main() -> Result<()> {
             let exe_display = std::env::current_exe()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|_| "unknown".to_string());
-            println!("ForgeDock v{} [node mode]", env!("CARGO_PKG_VERSION"));
+            println!("PraxLink v{} [node mode]", env!("CARGO_PKG_VERSION"));
             println!("  Node ID   : {}", id);
             println!("  Hub URL   : {}", hub);
             println!("  PID       : {}", std::process::id());
@@ -273,13 +273,18 @@ async fn start_hub(
     let exe_display = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
+    let db_name = if !std::path::Path::new("praxlink.db").exists() && std::path::Path::new("forgedock.db").exists() {
+        "forgedock.db"
+    } else {
+        "praxlink.db"
+    };
     let db_display = std::env::current_dir()
-        .map(|d| d.join("forgedock.db").display().to_string())
-        .unwrap_or_else(|_| "forgedock.db".to_string());
+        .map(|d| d.join(db_name).display().to_string())
+        .unwrap_or_else(|_| db_name.to_string());
     let skills_display = skills_dir.display().to_string();
-    let storage = Storage::connect("sqlite://forgedock.db?mode=rwc")
+    let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", db_name))
         .await
-        .context("Failed to initialize SQLite storage (forgedock.db)")?;
+        .with_context(|| format!("Failed to initialize SQLite storage ({})", db_name))?;
     let (event_tx, _) = broadcast::channel::<ConsoleEvent>(512);
     let (job_log_tx, mut job_log_rx) = broadcast::channel::<(String, JobOutputLine)>(512);
 
@@ -353,7 +358,7 @@ async fn start_hub(
 
     println!("============================================================");
     println!(
-        "  ForgeDock v{} ({} mode) is running!",
+        "  PraxLink v{} ({} mode) is running!",
         env!("CARGO_PKG_VERSION"),
         mode
     );

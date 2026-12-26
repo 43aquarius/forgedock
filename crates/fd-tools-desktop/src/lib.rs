@@ -483,7 +483,7 @@ pub async fn exec_desktop_tool(tool: &str, args: &Value) -> Result<String> {
     {
         let _ = args;
         bail!(
-            "Tool '{}' requires ForgeDock embedded-desktop feature.",
+            "Tool '{}' requires PraxLink embedded-desktop feature.",
             tool
         )
     }
