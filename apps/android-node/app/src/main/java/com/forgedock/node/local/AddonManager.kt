@@ -45,7 +45,7 @@ enum class AddonKind(
         id = "tsbridge",
         displayName = "Tailscale Funnel",
         approxSizeLabel = "~18 MB",
-        downloadUrl = "https://github.com/43aquarius/forgedock/releases/latest/download/tsbridge-android-arm64"
+        downloadUrl = "https://github.com/43aquarius/praxlink/releases/latest/download/tsbridge-android-arm64"
     )
 }
 

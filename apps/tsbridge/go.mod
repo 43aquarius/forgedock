@@ -1,4 +1,4 @@
-module github.com/43aquarius/forgedock/apps/tsbridge
+module github.com/43aquarius/praxlink/apps/tsbridge
 
 go 1.22
 

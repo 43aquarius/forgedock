@@ -60,7 +60,7 @@
   </g>
 
   <!-- Title & Tagline -->
-  <text x="202" y="128" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="56" font-weight="800" letter-spacing="-1.2" fill="url(#titleGrad)">ForgeDock</text>
+  <text x="202" y="128" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="56" font-weight="800" letter-spacing="-1.2" fill="url(#titleGrad)">PraxLink</text>
 
   <!-- Version Pill -->
   <g transform="translate(508, 92)">

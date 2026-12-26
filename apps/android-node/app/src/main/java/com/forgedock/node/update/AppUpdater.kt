@@ -25,8 +25,8 @@ data class UpdateInfo(
 )
 
 object AppUpdater {
-    private const val REPO_LATEST_API = "https://api.github.com/repos/43aquarius/forgedock/releases/latest"
-    private const val APK_ASSET_NAME = "forgedock-android.apk"
+    private const val REPO_LATEST_API = "https://api.github.com/repos/43aquarius/praxlink/releases/latest"
+    private const val APK_ASSET_NAME = "praxlink.apk"
 
     private val apiClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -65,7 +65,8 @@ object AppUpdater {
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val a = assets.optJSONObject(i) ?: continue
-                    if (a.optString("name") == APK_ASSET_NAME) {
+                    val name = a.optString("name")
+                    if (name == APK_ASSET_NAME || name == "praxlink-android.apk" || name == "forgedock-android.apk" || (apkUrl.isEmpty() && name.endsWith(".apk"))) {
                         apkUrl = a.optString("browser_download_url", "")
                         apkSize = a.optLong("size", 0L)
                         break
@@ -73,7 +74,7 @@ object AppUpdater {
                 }
             }
             if (apkUrl.isEmpty()) {
-                apkUrl = "https://github.com/43aquarius/forgedock/releases/download/$tag/$APK_ASSET_NAME"
+                apkUrl = "https://github.com/43aquarius/praxlink/releases/download/$tag/$APK_ASSET_NAME"
             }
 
             val notes = json.optString("body", "").trim().ifEmpty { "Release $tag" }
@@ -186,7 +187,7 @@ object AppUpdater {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(permIntent)
-            throw IllegalStateException("Please allow 'Install unknown apps' for ForgeDock Node, then tap Install again")
+            throw IllegalStateException("Please allow 'Install unknown apps' for PraxLink, then tap Install again")
         }
 
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)

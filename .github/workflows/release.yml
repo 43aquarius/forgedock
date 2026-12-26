@@ -1,4 +1,4 @@
-name: Release ForgeDock
+name: Release PraxLink
 
 on:
   push:
@@ -112,12 +112,12 @@ jobs:
             fi
           fi
       - name: Prepare APK artifact
-        run: cp apps/android-node/app/build/outputs/apk/release/app-release.apk forgedock-android.apk
+        run: cp apps/android-node/app/build/outputs/apk/release/app-release.apk praxlink.apk
       - name: Upload Android APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: forgedock-android.apk
+          files: praxlink.apk
 
   build-tsbridge:
     runs-on: ubuntu-latest

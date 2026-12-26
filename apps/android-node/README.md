@@ -1,6 +1,6 @@
-# ForgeDock Android Node (`apps/android-node`)
+# PraxLink (`apps/android-node`)
 
-Lightweight native Kotlin Android node for ForgeDock Mesh (`/ws/node`), featuring a **dual-engine architecture**:
+Lightweight native Kotlin Android node for PraxLink Mesh (`/ws/node`), featuring a **dual-engine architecture**:
 
 1. **Shizuku Stealth Engine (Recommended, No Root, Accessibility OFF)**
    - Uses Android 11+ Wireless Debugging + Shizuku (`UID 2000 shell`) via AIDL Binder (`IShizukuControl`).
