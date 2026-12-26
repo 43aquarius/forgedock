@@ -57,6 +57,7 @@ jobs:
           else
             cp target/${{ matrix.target }}/release/${{ matrix.bin }} ${{ matrix.asset }}
           fi
+          ls -lh target/${{ matrix.target }}/release/${{ matrix.bin }} ${{ matrix.asset }}
       - name: Upload to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2

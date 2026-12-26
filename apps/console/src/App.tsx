@@ -12,7 +12,7 @@ export const App: React.FC = () => {
   const { t, toggleLang } = useI18n();
   const [tab, setTab] = useState<Tab>('topology');
   const [connected, setConnected] = useState(false);
-  const [hubVersion, setHubVersion] = useState<string>('0.1.28');
+  const [hubVersion, setHubVersion] = useState<string>('0.1.30');
   const [events, setEvents] = useState<ConsoleEvent[]>([]);
   const [filter, setFilter] = useState<string>('all');
   const [nodeFilter, setNodeFilter] = useState<string>('all');
