@@ -2,10 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ApprovalPolicyView } from './components/ApprovalPolicyView';
 import { DiffViewer } from './components/DiffViewer';
 import { TopologyView } from './components/TopologyView';
+import { TunnelsView } from './components/TunnelsView';
 import { useI18n } from './i18n';
 import type { ApprovalDecision, ConsoleEvent, JobInfo, NodeInfo, PendingApproval } from './types';
 
-type Tab = 'stream' | 'topology' | 'diff' | 'approvals';
+type Tab = 'stream' | 'topology' | 'diff' | 'approvals' | 'tunnels';
 
 export const App: React.FC = () => {
   const { t, toggleLang } = useI18n();
@@ -24,6 +25,7 @@ export const App: React.FC = () => {
   const [nodeIsolated, setNodeIsolated] = useState<boolean | null>(null);
   const [emergencyStopped, setEmergencyStopped] = useState<boolean>(false);
   const [emergencyReason, setEmergencyReason] = useState<string>('');
+  const [addonSignal, setAddonSignal] = useState<number>(0);
 
   const refreshNodes = async () => {
     try {
@@ -91,6 +93,9 @@ export const App: React.FC = () => {
           setEmergencyReason(d.reason || '');
           refreshJobs();
           refreshPending();
+        }
+        if (d.type === 'addon_status') {
+          setAddonSignal((n) => n + 1);
         }
       } catch {
         // ignore malformed event
@@ -281,6 +286,12 @@ export const App: React.FC = () => {
             onClick={() => setTab('diff')}
           >
             {t('tabDiff')}
+          </button>
+          <button
+            className={`nav-tab ${tab === 'tunnels' ? 'active' : ''}`}
+            onClick={() => setTab('tunnels')}
+          >
+            {t('tabTunnels')}
           </button>
         </nav>
 
@@ -477,6 +488,7 @@ export const App: React.FC = () => {
           />
         )}
         {tab === 'diff' && <DiffViewer nodes={nodes} />}
+        {tab === 'tunnels' && <TunnelsView refreshSignal={addonSignal} />}
         {tab === 'approvals' && (
           <ApprovalPolicyView
             nodes={nodes}

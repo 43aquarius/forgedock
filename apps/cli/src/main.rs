@@ -2,8 +2,12 @@ use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use fd_core::PolicyEngine;
 use fd_hub::{
-    approval::ApprovalManager, build_router, events::ConsoleEvent, mesh::NodeRegistry, AuthTokens,
-    HubState,
+    addons::{AddonKind, AddonManager, AddonStatus},
+    approval::ApprovalManager,
+    build_router,
+    events::ConsoleEvent,
+    mesh::NodeRegistry,
+    AuthTokens, HubState,
 };
 use fd_mcp_proxy::{
     skills::SkillLoader,
@@ -54,6 +58,9 @@ enum Commands {
         /// Mount external `agent-desktop mcp` binary from PATH as an upstream MCP server
         #[arg(long, default_value_t = false)]
         enable_desktop: bool,
+        /// Optional external tunnel addon to auto-start on boot (tsbridge | cloudflared | ngrok)
+        #[arg(long)]
+        tunnel: Option<String>,
     },
     Hub {
         #[arg(long, default_value = "0.0.0.0:8765")]
@@ -78,6 +85,9 @@ enum Commands {
         /// Mount external `agent-desktop mcp` binary from PATH as an upstream MCP server
         #[arg(long, default_value_t = false)]
         enable_desktop: bool,
+        /// Optional external tunnel addon to auto-start on boot (tsbridge | cloudflared | ngrok)
+        #[arg(long)]
+        tunnel: Option<String>,
     },
     Node {
         #[arg(long)]
@@ -89,6 +99,25 @@ enum Commands {
         /// Node mesh token (reads PRAXLINK_NODE_TOKEN / PRAXLINK_TOKEN, with legacy FORGEDOCK_* fallback)
         #[arg(long, env = "PRAXLINK_NODE_TOKEN")]
         token: Option<String>,
+    },
+    /// Manage optional external tunnel addons (tsbridge, cloudflared, ngrok)
+    Addon {
+        #[command(subcommand)]
+        action: AddonCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum AddonCommands {
+    /// List optional tunnel addons and whether binaries are installed
+    List,
+    /// Download and install an optional tunnel binary (tsbridge | cloudflared | ngrok)
+    Install {
+        name: String,
+    },
+    /// Remove a managed tunnel binary and its local state
+    Uninstall {
+        name: String,
     },
 }
 
@@ -168,6 +197,7 @@ async fn main() -> Result<()> {
             skills_dir,
             mcp_config,
             enable_desktop,
+            tunnel,
         } => {
             let ws = normalize_workspace(workspace)?;
             let (auth, gen_mcp, gen_node) =
@@ -182,6 +212,7 @@ async fn main() -> Result<()> {
                 skills_dir,
                 mcp_config,
                 enable_desktop,
+                tunnel,
             )
             .await?;
         }
@@ -194,6 +225,7 @@ async fn main() -> Result<()> {
             skills_dir,
             mcp_config,
             enable_desktop,
+            tunnel,
         } => {
             let ws = normalize_workspace(std::env::current_dir()?)?;
             let (auth, gen_mcp, gen_node) =
@@ -208,6 +240,7 @@ async fn main() -> Result<()> {
                 skills_dir,
                 mcp_config,
                 enable_desktop,
+                tunnel,
             )
             .await?;
         }
@@ -251,6 +284,60 @@ async fn main() -> Result<()> {
             })
             .await?;
         }
+        Commands::Addon { action } => {
+            handle_addon_cli(action).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn handle_addon_cli(action: AddonCommands) -> Result<()> {
+    let mgr = AddonManager::new(8765, None, None);
+    match action {
+        AddonCommands::List => {
+            println!("Addons dir: {}", mgr.addons_dir().display());
+            println!("Platform  : {}/{}", std::env::consts::OS, std::env::consts::ARCH);
+            for kind in AddonKind::ALL {
+                match mgr.resolve_binary(kind) {
+                    Some((path, src)) => {
+                        println!(
+                            "  - {:<12} [installed ({})]  {}  ({})",
+                            kind.id(),
+                            src,
+                            path.display(),
+                            kind.approx_size_label()
+                        );
+                    }
+                    None => {
+                        println!(
+                            "  - {:<12} [not installed]  ({})",
+                            kind.id(),
+                            kind.approx_size_label()
+                        );
+                    }
+                }
+            }
+        }
+        AddonCommands::Install { name } => {
+            let kind = AddonKind::parse(&name).ok_or_else(|| {
+                anyhow!("Unknown addon '{}'. Expected one of: tsbridge, cloudflared, ngrok", name)
+            })?;
+            println!(
+                "Downloading {} ({}) into {}...",
+                kind.display_name(),
+                kind.approx_size_label(),
+                mgr.addons_dir().display()
+            );
+            let path = mgr.install(kind).await?;
+            println!("Installed {} -> {}", kind.id(), path.display());
+        }
+        AddonCommands::Uninstall { name } => {
+            let kind = AddonKind::parse(&name).ok_or_else(|| {
+                anyhow!("Unknown addon '{}'. Expected one of: tsbridge, cloudflared, ngrok", name)
+            })?;
+            mgr.uninstall(kind).await?;
+            println!("Removed managed addon '{}'.", kind.id());
+        }
     }
     Ok(())
 }
@@ -266,6 +353,7 @@ async fn start_hub(
     skills_dir: PathBuf,
     mcp_config: Option<PathBuf>,
     enable_desktop: bool,
+    tunnel: Option<String>,
 ) -> Result<()> {
     if let Err(e) = fd_tools_desktop::init_desktop_runtime() {
         tracing::warn!("Desktop runtime init warning: {}", e);
@@ -335,6 +423,8 @@ async fn start_hub(
 
     let trusted_nodes = storage.list_trusted_nodes().await.unwrap_or_default();
     let ws_display = workspace_root.display().to_string();
+    let addons = AddonManager::new(listen.port(), Some(storage.clone()), Some(event_tx.clone()));
+    addons.load_persisted_config().await;
     let state = HubState {
         workspace_root,
         auth,
@@ -349,12 +439,50 @@ async fn start_hub(
         vision_gate: Arc::new(fd_core::vision::FrameChangeGate::default()),
         killswitch: Arc::new(fd_hub::KillSwitch::default()),
         desktop_locks: Arc::new(fd_hub::DesktopActingLocks::default()),
+        addons: addons.clone(),
     };
 
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("Failed to bind address {} (is the port already in use?)", listen))?;
+    addons.set_local_port(listener.local_addr()?.port());
+
+    if let Some(ref tunnel_name) = tunnel {
+        let kind = AddonKind::parse(tunnel_name).ok_or_else(|| {
+            anyhow!(
+                "Unknown --tunnel '{}'. Expected one of: tsbridge, cloudflared, ngrok",
+                tunnel_name
+            )
+        })?;
+        let mgr_bg = addons.clone();
+        tokio::spawn(async move {
+            if mgr_bg.resolve_binary(kind).is_none() {
+                tracing::info!("Tunnel '{}' not installed yet, downloading on demand...", kind.id());
+                if let Err(e) = mgr_bg.install(kind).await {
+                    tracing::error!("Failed downloading tunnel '{}': {}", kind.id(), e);
+                    return;
+                }
+            }
+            match mgr_bg.start(kind).await {
+                Ok(AddonStatus::Running { public_url }) => {
+                    tracing::info!("Tunnel '{}' online: {}", kind.id(), public_url);
+                }
+                Ok(AddonStatus::AuthRequired { login_url }) => {
+                    tracing::warn!("Tunnel '{}' requires login: {}", kind.id(), login_url);
+                }
+                Ok(AddonStatus::Error { message }) => {
+                    tracing::error!("Tunnel '{}' failed: {}", kind.id(), message);
+                }
+                Ok(other) => {
+                    tracing::info!("Tunnel '{}' status: {:?}", kind.id(), other);
+                }
+                Err(e) => {
+                    tracing::error!("Tunnel '{}' start error: {}", kind.id(), e);
+                }
+            }
+        });
+    }
 
     println!("============================================================");
     println!(
@@ -394,6 +522,13 @@ async fn start_hub(
     println!("============================================================");
 
     tracing::info!("Server ready on http://{}", listen);
-    axum::serve(listener, app).await?;
+    let addons_shutdown = addons.clone();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            tracing::info!("Shutting down PraxLink and stopping active tunnel addons...");
+            addons_shutdown.stop_all().await;
+        })
+        .await?;
     Ok(())
 }

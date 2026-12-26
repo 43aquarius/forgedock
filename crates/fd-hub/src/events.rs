@@ -46,6 +46,11 @@ pub enum ConsoleEvent {
         killed_jobs: usize,
         rejected_approvals: usize,
     },
+    AddonStatus {
+        addon_id: String,
+        state: String,
+        detail: String,
+    },
 }
 
 pub async fn handle_sse_events(

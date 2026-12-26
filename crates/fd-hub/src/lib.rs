@@ -1,3 +1,4 @@
+pub mod addons;
 pub mod approval;
 pub mod events;
 pub mod mesh;
@@ -183,6 +184,7 @@ pub struct HubState {
     pub vision_gate: Arc<fd_core::vision::FrameChangeGate>,
     pub killswitch: Arc<KillSwitch>,
     pub desktop_locks: Arc<DesktopActingLocks>,
+    pub addons: addons::AddonManager,
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -294,6 +296,12 @@ pub fn build_router(state: HubState) -> Router {
             get(handle_get_emergency_stop).post(handle_trigger_emergency_stop),
         )
         .route("/api/emergency-stop/reset", post(handle_reset_emergency_stop))
+        .route("/api/addons", get(addons::handle_list_addons))
+        .route("/api/addons/{id}/install", post(addons::handle_install_addon))
+        .route("/api/addons/{id}/config", post(addons::handle_update_addon_config))
+        .route("/api/addons/{id}/start", post(addons::handle_start_addon))
+        .route("/api/addons/{id}/stop", post(addons::handle_stop_addon))
+        .route("/api/addons/{id}/uninstall", post(addons::handle_uninstall_addon))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_local_or_bearer,
@@ -1269,6 +1277,7 @@ mod tests {
             vision_gate: Arc::new(fd_core::vision::FrameChangeGate::default()),
             killswitch: Arc::new(KillSwitch::default()),
             desktop_locks: Arc::new(DesktopActingLocks::default()),
+            addons: addons::AddonManager::default(),
         };
         let app = build_router(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

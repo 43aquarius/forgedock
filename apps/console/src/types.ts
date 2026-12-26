@@ -1,7 +1,7 @@
 export type ApprovalDecision = 'approved_once' | 'approved_session' | 'approved_node' | 'rejected';
 
 export interface ConsoleEvent {
-  type: 'tool_started' | 'tool_finished' | 'approval_requested' | 'job_log' | 'emergency_stop' | string;
+  type: 'tool_started' | 'tool_finished' | 'approval_requested' | 'job_log' | 'emergency_stop' | 'addon_status' | string;
   active?: boolean;
   reason?: string;
   killed_jobs?: number;
@@ -112,4 +112,41 @@ export interface JobInfo {
   status: string;
   exit_code: number | null;
   log_lines: number;
+}
+
+export type AddonState =
+  | { state: 'not_installed' }
+  | { state: 'downloading'; percent: number }
+  | { state: 'installed' }
+  | { state: 'starting' }
+  | { state: 'auth_required'; login_url: string }
+  | { state: 'running'; public_url: string }
+  | { state: 'error'; message: string };
+
+export interface AddonItem {
+  id: 'tsbridge' | 'cloudflared' | 'ngrok';
+  display_name: string;
+  approx_size: string;
+  source: 'managed' | 'system' | 'none';
+  binary_path: string | null;
+  status: AddonState;
+  public_url: string | null;
+  mcp_url: string | null;
+  mcp_path_url: string | null;
+  recent_logs: string[];
+}
+
+export interface AddonSnapshot {
+  addons_dir: string;
+  local_port: number;
+  platform: string;
+  config: {
+    has_cf_tunnel_token: boolean;
+    has_ngrok_authtoken: boolean;
+    ngrok_domain: string;
+    has_ts_authkey: boolean;
+    ts_hostname: string;
+    ts_funnel_enabled: boolean;
+  };
+  addons: AddonItem[];
 }

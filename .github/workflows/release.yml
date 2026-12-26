@@ -126,14 +126,25 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.22"
-      - name: Build optional tsbridge-android-arm64 addon
+      - name: Build optional tsbridge addons (all platforms)
         working-directory: apps/tsbridge
         run: |
           go mod tidy
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../../tsbridge-android-arm64 .
-          ls -lh ../../tsbridge-android-arm64
-      - name: Upload optional tsbridge addon to GitHub Release
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../../tsbridge-linux-arm64 .
+          cp ../../tsbridge-linux-arm64 ../../tsbridge-android-arm64
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../../tsbridge-linux-amd64 .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../../tsbridge-windows-amd64.exe .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../../tsbridge-macos-arm64 .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../../tsbridge-macos-amd64 .
+          ls -lh ../../tsbridge-*
+      - name: Upload optional tsbridge addons to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: tsbridge-android-arm64
+          files: |
+            tsbridge-android-arm64
+            tsbridge-linux-amd64
+            tsbridge-linux-arm64
+            tsbridge-windows-amd64.exe
+            tsbridge-macos-arm64
+            tsbridge-macos-amd64

@@ -19,7 +19,7 @@ import (
 func main() {
 	targetRaw := flag.String("target", "http://127.0.0.1:8765", "Local HTTP target URL")
 	hostname := flag.String("hostname", "praxlink-phone", "Tailscale node hostname")
-	stateDir := flag.String("state", "/data/local/tmp/praxlink-addons/tsbridge-state", "tsnet state directory")
+	stateDir := flag.String("state", "./tsbridge-state", "tsnet state directory")
 	authKey := flag.String("authkey", "", "Optional Tailscale auth key")
 	funnel := flag.Bool("funnel", false, "Expose publicly via Tailscale Funnel (HTTPS 443)")
 	flag.Parse()
