@@ -245,14 +245,13 @@ export const App: React.FC = () => {
         <div className="brand">
           <span className="brand-mark" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-              <rect x="3" y="3" width="8" height="8" rx="2.5" fill="currentColor" opacity="0.95" />
-              <rect x="13" y="3" width="8" height="8" rx="2.5" fill="currentColor" opacity="0.45" />
-              <rect x="3" y="13" width="8" height="8" rx="2.5" fill="currentColor" opacity="0.45" />
-              <rect x="13" y="13" width="8" height="8" rx="2.5" fill="#34d399" />
+              <path d="M9.5 14.5L14.5 9.5" stroke="#38bdf8" strokeWidth="2.2" strokeLinecap="round" />
+              <path d="M6.5 3.5h4a3 3 0 0 1 3 3V8a1.5 1.5 0 0 1-3 0V6.5h-4A1.5 1.5 0 0 0 5 8v4h1.5a1.5 1.5 0 0 1 0 3H5a3 3 0 0 1-3-3V8a4.5 4.5 0 0 1 4.5-4.5z" fill="#38bdf8" />
+              <path d="M17.5 20.5h-4a3 3 0 0 1-3-3V16a1.5 1.5 0 0 1 3 0v1.5h4A1.5 1.5 0 0 0 19 16v-4h-1.5a1.5 1.5 0 0 1 0-3H19a3 3 0 0 1 3 3v4a4.5 4.5 0 0 1-4.5 4.5z" fill="#34d399" />
             </svg>
           </span>
           <div className="brand-text">
-            <strong>ForgeDock</strong>
+            <strong>PraxLink</strong>
             <span className="brand-sub">{t('brandSub', { version: hubVersion })}</span>
           </div>
         </div>

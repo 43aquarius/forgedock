@@ -3,7 +3,7 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0B1120"
+    android:background="#070B14"
     android:clipToPadding="false"
     android:fillViewport="true">
 
@@ -21,6 +21,20 @@
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal">
+
+            <FrameLayout
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="11dp"
+                android:background="@drawable/bg_brand_badge">
+
+                <ImageView
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="@string/app_name"
+                    android:src="@drawable/ic_praxlink_mark" />
+            </FrameLayout>
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -168,6 +182,56 @@
                 app:cornerRadius="12dp" />
         </LinearLayout>
 
+        <!-- 3-Tab Segmented Workspace Bar -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_segment_bar"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="4dp">
+
+            <TextView
+                android:id="@+id/tabHub"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="@drawable/bg_segment_active"
+                android:gravity="center"
+                android:text="@string/tab_hub"
+                android:textColor="#F8FAFC"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tabStandalone"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:text="@string/tab_standalone"
+                android:textColor="#94A3B8"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tabSystem"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:text="@string/tab_system"
+                android:textColor="#94A3B8"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/panelHub"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
         <!-- Hub Connection Card -->
         <LinearLayout
             android:layout_width="match_parent"
@@ -254,250 +318,14 @@
                 android:textSize="13.5sp" />
         </LinearLayout>
 
-        <!-- Engine & Stealth Card -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:background="@drawable/bg_card"
-            android:orientation="vertical"
-            android:padding="16dp">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:letterSpacing="0.06"
-                android:text="@string/section_stealth_unlock"
-                android:textAllCaps="true"
-                android:textColor="#64748B"
-                android:textSize="11sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="@string/label_engine_mode"
-                android:textColor="#94A3B8"
-                android:textSize="12sp" />
-
-            <RadioGroup
-                android:id="@+id/rgEngineMode"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:background="@drawable/bg_card_inset"
-                android:orientation="vertical"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="4dp">
-
-                <RadioButton
-                    android:id="@+id/rbAuto"
-                    android:layout_width="match_parent"
-                    android:layout_height="40dp"
-                    android:buttonTint="#3B82F6"
-                    android:text="@string/mode_auto"
-                    android:textColor="#E2E8F0"
-                    android:textSize="13sp" />
-
-                <RadioButton
-                    android:id="@+id/rbShizuku"
-                    android:layout_width="match_parent"
-                    android:layout_height="40dp"
-                    android:buttonTint="#3B82F6"
-                    android:text="@string/mode_shizuku"
-                    android:textColor="#E2E8F0"
-                    android:textSize="13sp" />
-
-                <RadioButton
-                    android:id="@+id/rbA11y"
-                    android:layout_width="match_parent"
-                    android:layout_height="40dp"
-                    android:buttonTint="#3B82F6"
-                    android:text="@string/mode_a11y"
-                    android:textColor="#E2E8F0"
-                    android:textSize="13sp" />
-            </RadioGroup>
-
-            <com.google.android.material.materialswitch.MaterialSwitch
-                android:id="@+id/cbOnDemandA11y"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="@string/cb_ondemand_a11y"
-                android:textColor="#E2E8F0"
-                android:textSize="13sp" />
-
-            <com.google.android.material.materialswitch.MaterialSwitch
-                android:id="@+id/cbAutoUnlock"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="@string/cb_auto_unlock"
-                android:textColor="#E2E8F0"
-                android:textSize="13sp" />
-
-            <EditText
-                android:id="@+id/etUnlockPin"
-                android:layout_width="match_parent"
-                android:layout_height="42dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_input"
-                android:hint="@string/hint_pin_empty"
-                android:inputType="textPassword"
-                android:paddingHorizontal="13dp"
-                android:singleLine="true"
-                android:textColor="#F8FAFC"
-                android:textColorHint="#475569"
-                android:textSize="13sp" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="horizontal">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnSavePin"
-                    android:layout_width="0dp"
-                    android:layout_height="40dp"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="@string/btn_save_pin"
-                    android:textAllCaps="false"
-                    android:textColor="#F8FAFC"
-                    android:textSize="12.5sp"
-                    app:backgroundTint="#0F766E"
-                    app:cornerRadius="10dp" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnClearPin"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="40dp"
-                    android:layout_marginStart="6dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="@string/btn_clear_pin"
-                    android:textAllCaps="false"
-                    android:textColor="#CBD5E1"
-                    android:textSize="12.5sp"
-                    app:backgroundTint="#16223A"
-                    app:cornerRadius="10dp"
-                    app:strokeColor="#2A3E63"
-                    app:strokeWidth="1dp" />
-            </LinearLayout>
         </LinearLayout>
 
-        <!-- Permissions & Maintenance 2x2 Grid Card -->
         <LinearLayout
+            android:id="@+id/panelStandalone"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:background="@drawable/bg_card"
             android:orientation="vertical"
-            android:padding="16dp">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:letterSpacing="0.06"
-                android:text="@string/section_permissions"
-                android:textAllCaps="true"
-                android:textColor="#64748B"
-                android:textSize="11sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:orientation="horizontal">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnShizukuPerm"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="42dp"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="@string/btn_auth_shizuku"
-                    android:textAllCaps="false"
-                    android:textColor="#E2E8F0"
-                    android:textSize="12sp"
-                    app:backgroundTint="#1B2842"
-                    app:cornerRadius="11dp"
-                    app:strokeColor="#2B3E63"
-                    app:strokeWidth="1dp" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnA11ySettings"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="42dp"
-                    android:layout_marginStart="6dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="@string/btn_a11y_settings"
-                    android:textAllCaps="false"
-                    android:textColor="#E2E8F0"
-                    android:textSize="12sp"
-                    app:backgroundTint="#1B2842"
-                    app:cornerRadius="11dp"
-                    app:strokeColor="#2B3E63"
-                    app:strokeWidth="1dp" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="horizontal">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnBatteryOpt"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="42dp"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="@string/btn_battery_opt"
-                    android:textAllCaps="false"
-                    android:textColor="#CBD5E1"
-                    android:textSize="12sp"
-                    app:backgroundTint="#152038"
-                    app:cornerRadius="11dp"
-                    app:strokeColor="#263759"
-                    app:strokeWidth="1dp" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnCheckUpdate"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="42dp"
-                    android:layout_marginStart="6dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="@string/btn_check_update"
-                    android:textAllCaps="false"
-                    android:textColor="#93C5FD"
-                    android:textSize="12sp"
-                    app:backgroundTint="#172B4D"
-                    app:cornerRadius="11dp"
-                    app:strokeColor="#2F528F"
-                    app:strokeWidth="1dp" />
-            </LinearLayout>
-        </LinearLayout>
-
+            android:visibility="gone">
         <!-- Standalone Mode & Optional Tunnels Card -->
         <LinearLayout
             android:layout_width="match_parent"
@@ -891,6 +719,260 @@
             </LinearLayout>
         </LinearLayout>
 
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/panelSystem"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+        <!-- Engine & Stealth Card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.06"
+                android:text="@string/section_stealth_unlock"
+                android:textAllCaps="true"
+                android:textColor="#64748B"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="@string/label_engine_mode"
+                android:textColor="#94A3B8"
+                android:textSize="12sp" />
+
+            <RadioGroup
+                android:id="@+id/rgEngineMode"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_card_inset"
+                android:orientation="vertical"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp">
+
+                <RadioButton
+                    android:id="@+id/rbAuto"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:buttonTint="#3B82F6"
+                    android:text="@string/mode_auto"
+                    android:textColor="#E2E8F0"
+                    android:textSize="13sp" />
+
+                <RadioButton
+                    android:id="@+id/rbShizuku"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:buttonTint="#3B82F6"
+                    android:text="@string/mode_shizuku"
+                    android:textColor="#E2E8F0"
+                    android:textSize="13sp" />
+
+                <RadioButton
+                    android:id="@+id/rbA11y"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:buttonTint="#3B82F6"
+                    android:text="@string/mode_a11y"
+                    android:textColor="#E2E8F0"
+                    android:textSize="13sp" />
+            </RadioGroup>
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/cbOnDemandA11y"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="@string/cb_ondemand_a11y"
+                android:textColor="#E2E8F0"
+                android:textSize="13sp" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/cbAutoUnlock"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="@string/cb_auto_unlock"
+                android:textColor="#E2E8F0"
+                android:textSize="13sp" />
+
+            <EditText
+                android:id="@+id/etUnlockPin"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_input"
+                android:hint="@string/hint_pin_empty"
+                android:inputType="textPassword"
+                android:paddingHorizontal="13dp"
+                android:singleLine="true"
+                android:textColor="#F8FAFC"
+                android:textColorHint="#475569"
+                android:textSize="13sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSavePin"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="@string/btn_save_pin"
+                    android:textAllCaps="false"
+                    android:textColor="#F8FAFC"
+                    android:textSize="12.5sp"
+                    app:backgroundTint="#0F766E"
+                    app:cornerRadius="10dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnClearPin"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="@string/btn_clear_pin"
+                    android:textAllCaps="false"
+                    android:textColor="#CBD5E1"
+                    android:textSize="12.5sp"
+                    app:backgroundTint="#16223A"
+                    app:cornerRadius="10dp"
+                    app:strokeColor="#2A3E63"
+                    app:strokeWidth="1dp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Permissions & Maintenance 2x2 Grid Card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.06"
+                android:text="@string/section_permissions"
+                android:textAllCaps="true"
+                android:textColor="#64748B"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnShizukuPerm"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="@string/btn_auth_shizuku"
+                    android:textAllCaps="false"
+                    android:textColor="#E2E8F0"
+                    android:textSize="12sp"
+                    app:backgroundTint="#1B2842"
+                    app:cornerRadius="11dp"
+                    app:strokeColor="#2B3E63"
+                    app:strokeWidth="1dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnA11ySettings"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="@string/btn_a11y_settings"
+                    android:textAllCaps="false"
+                    android:textColor="#E2E8F0"
+                    android:textSize="12sp"
+                    app:backgroundTint="#1B2842"
+                    app:cornerRadius="11dp"
+                    app:strokeColor="#2B3E63"
+                    app:strokeWidth="1dp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnBatteryOpt"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="@string/btn_battery_opt"
+                    android:textAllCaps="false"
+                    android:textColor="#CBD5E1"
+                    android:textSize="12sp"
+                    app:backgroundTint="#152038"
+                    app:cornerRadius="11dp"
+                    app:strokeColor="#263759"
+                    app:strokeWidth="1dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnCheckUpdate"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="@string/btn_check_update"
+                    android:textAllCaps="false"
+                    android:textColor="#93C5FD"
+                    android:textSize="12sp"
+                    app:backgroundTint="#172B4D"
+                    app:cornerRadius="11dp"
+                    app:strokeColor="#2F528F"
+                    app:strokeWidth="1dp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        </LinearLayout>
+
         <!-- Live Activity Terminal Card -->
         <LinearLayout
             android:layout_width="match_parent"
@@ -915,12 +997,36 @@
                     android:backgroundTint="#34D399" />
 
                 <TextView
-                    android:layout_width="wrap_content"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_weight="1"
                     android:letterSpacing="0.06"
                     android:text="@string/label_live_logs"
                     android:textAllCaps="true"
                     android:textColor="#64748B"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnCopyLogs"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="3dp"
+                    android:text="@string/btn_copy_logs"
+                    android:textColor="#38BDF8"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnClearLogs"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="3dp"
+                    android:text="@string/btn_clear_logs"
+                    android:textColor="#94A3B8"
                     android:textSize="11sp"
                     android:textStyle="bold" />
             </LinearLayout>

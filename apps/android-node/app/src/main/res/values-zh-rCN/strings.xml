@@ -1,10 +1,10 @@
 <resources>
-    <string name="app_name">ForgeDock</string>
-    <string name="a11y_service_label">ForgeDock 无障碍</string>
-    <string name="a11y_description">ForgeDock的可选无障碍引擎。如仅使用 Shizuku 隐身模式，可保持关闭。</string>
+    <string name="app_name">PraxLink</string>
+    <string name="a11y_service_label">PraxLink 无障碍</string>
+    <string name="a11y_description">PraxLink的可选无障碍引擎。如仅使用 Shizuku 隐身模式，可保持关闭。</string>
 
     <!-- Header -->
-    <string name="title_main">ForgeDock</string>
+    <string name="title_main">PraxLink</string>
     <string name="subtitle_main">双引擎组网节点（Shizuku 隐身 + 按需无障碍）</string>
     <string name="btn_switch_lang">EN</string>
 
@@ -32,8 +32,8 @@
     <string name="conn_reconnecting">%1$d 秒后重连...</string>
 
     <!-- Notification -->
-    <string name="notif_channel_name">ForgeDock 组网保活服务</string>
-    <string name="notif_title">ForgeDock</string>
+    <string name="notif_channel_name">PraxLink 组网保活服务</string>
+    <string name="notif_title">PraxLink</string>
     <string name="notif_connecting">正在连接 Hub...</string>
     <string name="notif_connected">已连接：%1$s</string>
     <string name="notif_reconnecting">正在重连...</string>
@@ -122,7 +122,7 @@
     <string name="btn_addon_cfg">配置</string>
     <string name="btn_addon_delete">删除</string>
     <string name="notif_standalone_channel">单机本机 MCP 服务</string>
-    <string name="notif_standalone_title">ForgeDock 本机 MCP</string>
+    <string name="notif_standalone_title">PraxLink 本机 MCP</string>
     <string name="notif_standalone_running">正在监听 %1$s</string>
     <string name="toast_url_copied">已复制链接到剪贴板</string>
     <string name="dialog_cf_title">Cloudflare Tunnel 配置</string>
@@ -135,5 +135,14 @@
     <string name="dialog_ts_funnel">开启公网 Tailscale Funnel（HTTPS）</string>
     <string name="btn_save">保存</string>
     <string name="btn_cancel">取消</string>
+
+    <!-- Navigation Tabs & Log Actions -->
+    <string name="tab_hub">Hub 组网</string>
+    <string name="tab_standalone">单机穿透</string>
+    <string name="tab_system">引擎与系统</string>
+    <string name="btn_copy_logs">复制</string>
+    <string name="btn_clear_logs">清空</string>
+    <string name="toast_logs_copied">日志已复制到剪贴板</string>
 </resources>
+
 

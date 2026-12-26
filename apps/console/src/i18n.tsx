@@ -6,7 +6,7 @@ const STORAGE_KEY = 'forgedock_console_lang';
 
 const MESSAGES = {
   zh: {
-    pageTitle: 'ForgeDock 运行时控制台',
+    pageTitle: 'PraxLink 运行时控制台',
     brandSub: '运行时控制台 v{version}',
     tabTopology: '节点拓扑与运维 ({count})',
     tabStream: '实时调用流 ({count})',
@@ -186,7 +186,7 @@ const MESSAGES = {
 
   },
   en: {
-    pageTitle: 'ForgeDock Runtime Console',
+    pageTitle: 'PraxLink Runtime Console',
     brandSub: 'Runtime Console v{version}',
     tabTopology: 'Node Topology & Ops ({count})',
     tabStream: 'Live Stream ({count})',

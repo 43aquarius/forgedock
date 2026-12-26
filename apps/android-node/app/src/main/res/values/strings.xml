@@ -1,10 +1,10 @@
 <resources>
-    <string name="app_name">ForgeDock</string>
-    <string name="a11y_service_label">ForgeDock Accessibility</string>
-    <string name="a11y_description">Optional Accessibility engine for ForgeDock. Leave OFF if using Shizuku Stealth Mode.</string>
+    <string name="app_name">PraxLink</string>
+    <string name="a11y_service_label">PraxLink Accessibility</string>
+    <string name="a11y_description">Optional Accessibility engine for PraxLink. Leave OFF if using Shizuku Stealth Mode.</string>
 
     <!-- Header -->
-    <string name="title_main">ForgeDock</string>
+    <string name="title_main">PraxLink</string>
     <string name="subtitle_main">Dual-Engine Mesh Node (Shizuku Stealth + Accessibility)</string>
     <string name="btn_switch_lang">中文</string>
 
@@ -32,8 +32,8 @@
     <string name="conn_reconnecting">Reconnecting in %1$ds...</string>
 
     <!-- Notification -->
-    <string name="notif_channel_name">ForgeDock Mesh Service</string>
-    <string name="notif_title">ForgeDock</string>
+    <string name="notif_channel_name">PraxLink Mesh Service</string>
+    <string name="notif_title">PraxLink</string>
     <string name="notif_connecting">Connecting to Hub...</string>
     <string name="notif_connected">Connected: %1$s</string>
     <string name="notif_reconnecting">Reconnecting...</string>
@@ -122,7 +122,7 @@
     <string name="btn_addon_cfg">Config</string>
     <string name="btn_addon_delete">Delete</string>
     <string name="notif_standalone_channel">Standalone MCP Service</string>
-    <string name="notif_standalone_title">ForgeDock Local MCP</string>
+    <string name="notif_standalone_title">PraxLink Local MCP</string>
     <string name="notif_standalone_running">Listening on %1$s</string>
     <string name="toast_url_copied">Copied URL to clipboard</string>
     <string name="dialog_cf_title">Cloudflare Tunnel Config</string>
@@ -135,5 +135,14 @@
     <string name="dialog_ts_funnel">Enable public Tailscale Funnel (HTTPS)</string>
     <string name="btn_save">Save</string>
     <string name="btn_cancel">Cancel</string>
+
+    <!-- Navigation Tabs & Log Actions -->
+    <string name="tab_hub">Hub Mesh</string>
+    <string name="tab_standalone">Standalone</string>
+    <string name="tab_system">Engine</string>
+    <string name="btn_copy_logs">Copy</string>
+    <string name="btn_clear_logs">Clear</string>
+    <string name="toast_logs_copied">Logs copied to clipboard</string>
 </resources>
+
 

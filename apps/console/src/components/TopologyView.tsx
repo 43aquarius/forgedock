@@ -49,7 +49,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
   const [dockerError, setDockerError] = useState<string | null>(null);
   const [dockerLogs, setDockerLogs] = useState<{ name: string; text: string } | null>(null);
 
-  const [notifyTitle, setNotifyTitle] = useState('ForgeDock');
+  const [notifyTitle, setNotifyTitle] = useState('PraxLink');
   const [notifyMsg, setNotifyMsg] = useState('');
   const [openTarget, setOpenTarget] = useState('');
   const [clipText, setClipText] = useState('');
@@ -931,7 +931,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
                       disabled={actionRunning || !notifyMsg.trim()}
                       onClick={() =>
                         runQuickAction(false, 'pc_notify', {
-                          title: notifyTitle || 'ForgeDock',
+                          title: notifyTitle || 'PraxLink',
                           message: notifyMsg,
                         })
                       }
@@ -943,7 +943,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
                       disabled={actionRunning || !notifyMsg.trim() || checkedNodes.length === 0}
                       onClick={() =>
                         runQuickAction(true, 'pc_notify', {
-                          title: notifyTitle || 'ForgeDock',
+                          title: notifyTitle || 'PraxLink',
                           message: notifyMsg,
                         })
                       }

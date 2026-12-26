@@ -19,13 +19,13 @@ fn main() {
             Some(vec!["--minimized"]),
         ))
         .setup(|app| {
-            let show_i = MenuItem::with_id(app, "show", "Open ForgeDock Console", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Quit ForgeDock", true, None::<&str>)?;
+            let show_i = MenuItem::with_id(app, "show", "Open PraxLink", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Quit PraxLink", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
 
             let _tray = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("ForgeDock Runtime (Online)")
+                .tooltip("PraxLink (Online)")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
@@ -72,7 +72,7 @@ async fn listen_l2_approvals(app: tauri::AppHandle) {
                                 let _ = app
                                     .notification()
                                     .builder()
-                                    .title("ForgeDock L2 Approval Required")
+                                    .title("PraxLink L2 Approval Required")
                                     .body(format!("Tool '{}' on node '{}' is paused awaiting your approval.", tool, node))
                                     .show();
                             }

@@ -126,7 +126,7 @@ object AddonManager {
             MeshClientService.appendLog("Downloading ${kind.displayName}...")
             val req = Request.Builder()
                 .url(kind.downloadUrl)
-                .header("User-Agent", "ForgeDock-Android")
+                .header("User-Agent", "PraxLink")
                 .build()
 
             http.newCall(req).execute().use { resp ->

@@ -174,7 +174,7 @@ class LocalMcpServer(private val context: Context) {
                     put("protocolVersion", requestedProto.ifBlank { "2024-11-05" })
                     put("capabilities", JSONObject().put("tools", JSONObject()))
                     put("serverInfo", JSONObject().apply {
-                        put("name", "forgedock-local")
+                        put("name", "praxlink-local")
                         put("version", BuildConfig.VERSION_NAME)
                     })
                 }

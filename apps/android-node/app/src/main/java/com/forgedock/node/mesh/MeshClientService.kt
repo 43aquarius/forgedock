@@ -186,6 +186,10 @@ class MeshClientService : Service() {
             }
         }
 
+        fun clearLogs() {
+            _logs.value = ""
+        }
+
         fun appendLog(msg: String) {
             val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
             val next = "[$ts] $msg\n" + _logs.value

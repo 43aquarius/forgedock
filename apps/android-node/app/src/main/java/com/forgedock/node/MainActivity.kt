@@ -209,6 +209,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        setupSegmentedTabs()
+        findViewById<TextView>(R.id.btnCopyLogs).setOnClickListener {
+            copyToClipboard("praxlink_logs", tvLogs.text.toString())
+            Toast.makeText(this, getString(R.string.toast_logs_copied), Toast.LENGTH_SHORT).show()
+        }
+        findViewById<TextView>(R.id.btnClearLogs).setOnClickListener {
+            MeshClientService.clearLogs()
+        }
         setupStandaloneUi(cfg)
 
         if (NodeConfig.shouldKeepConnected(this) && !MeshClientService.running.value) {
@@ -631,5 +639,33 @@ class MainActivity : AppCompatActivity() {
     private fun copyToClipboard(label: String, text: String) {
         val cm = getSystemService(ClipboardManager::class.java)
         cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+
+    private fun setupSegmentedTabs() {
+        val tabHub = findViewById<TextView>(R.id.tabHub)
+        val tabStandalone = findViewById<TextView>(R.id.tabStandalone)
+        val tabSystem = findViewById<TextView>(R.id.tabSystem)
+        val panelHub = findViewById<View>(R.id.panelHub)
+        val panelStandalone = findViewById<View>(R.id.panelStandalone)
+        val panelSystem = findViewById<View>(R.id.panelSystem)
+
+        val tabs = listOf(tabHub, tabStandalone, tabSystem)
+        val panels = listOf(panelHub, panelStandalone, panelSystem)
+
+        fun selectTab(index: Int) {
+            tabs.forEachIndexed { i, tv ->
+                val active = (i == index)
+                tv.setBackgroundResource(if (active) R.drawable.bg_segment_active else 0)
+                tv.setTextColor(Color.parseColor(if (active) "#F8FAFC" else "#94A3B8"))
+            }
+            panels.forEachIndexed { i, v ->
+                v.visibility = if (i == index) View.VISIBLE else View.GONE
+            }
+        }
+
+        tabHub.setOnClickListener { selectTab(0) }
+        tabStandalone.setOnClickListener { selectTab(1) }
+        tabSystem.setOnClickListener { selectTab(2) }
+        selectTab(0)
     }
 }
