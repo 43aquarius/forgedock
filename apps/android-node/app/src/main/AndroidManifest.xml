@@ -18,7 +18,7 @@
 
     <application
         android:allowBackup="true"
-        android:label="ForgeDock Node"
+        android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.ForgeDockNode"
         android:usesCleartextTraffic="true">
@@ -39,9 +39,14 @@
             android:foregroundServiceType="dataSync" />
 
         <service
+            android:name=".local.StandaloneServerService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".a11y.ForgeDockAccessibilityService"
             android:exported="false"
-            android:label="ForgeDock Node Accessibility"
+            android:label="@string/a11y_service_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

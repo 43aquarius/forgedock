@@ -1,9 +1,10 @@
 <resources>
-    <string name="app_name">ForgeDock Node</string>
-    <string name="a11y_description">Optional Accessibility engine for ForgeDock Android Node. Leave OFF if using Shizuku Stealth Mode.</string>
+    <string name="app_name">ForgeDock</string>
+    <string name="a11y_service_label">ForgeDock Accessibility</string>
+    <string name="a11y_description">Optional Accessibility engine for ForgeDock. Leave OFF if using Shizuku Stealth Mode.</string>
 
     <!-- Header -->
-    <string name="title_main">ForgeDock Android Node</string>
+    <string name="title_main">ForgeDock</string>
     <string name="subtitle_main">Dual-Engine Mesh Node (Shizuku Stealth + Accessibility)</string>
     <string name="btn_switch_lang">中文</string>
 
@@ -32,7 +33,7 @@
 
     <!-- Notification -->
     <string name="notif_channel_name">ForgeDock Mesh Service</string>
-    <string name="notif_title">ForgeDock Android Node</string>
+    <string name="notif_title">ForgeDock</string>
     <string name="notif_connecting">Connecting to Hub...</string>
     <string name="notif_connected">Connected: %1$s</string>
     <string name="notif_reconnecting">Reconnecting...</string>
@@ -95,4 +96,44 @@
     <!-- UI Sections -->
     <string name="section_hub_config">Hub Connection</string>
     <string name="section_permissions">Permissions &amp; System</string>
+
+    <!-- Standalone Mode & Optional Add-ons -->
+    <string name="section_standalone">Standalone Mode &amp; Optional Tunnels</string>
+    <string name="standalone_subtitle">Run MCP locally (Termux / Tailscale App) with zero downloads, or install cloud tunnels on demand.</string>
+    <string name="status_local_stopped">Local MCP: Stopped</string>
+    <string name="status_local_running">Local MCP: Running (%1$s)</string>
+    <string name="cb_allow_lan_ts">Allow LAN &amp; Tailscale App access (0.0.0.0)</string>
+    <string name="btn_start_local">Start Local MCP</string>
+    <string name="btn_stop_local">Stop Local MCP</string>
+    <string name="btn_copy_mcp">Copy MCP</string>
+    <string name="btn_reset_token">Reset Token</string>
+    <string name="toast_mcp_copied">Copied local MCP endpoint &amp; token</string>
+    <string name="toast_token_reset">Local MCP token regenerated</string>
+    <string name="label_optional_addons">Optional Cloud Tunnels (Not Downloaded by Default)</string>
+    <string name="addon_not_installed">Not downloaded (%1$s)</string>
+    <string name="addon_downloading">Downloading... %1$d%%</string>
+    <string name="addon_installed">Downloaded (Stopped)</string>
+    <string name="addon_starting">Starting tunnel...</string>
+    <string name="addon_running">Running: %1$s</string>
+    <string name="addon_auth_needed">Tap to copy login URL</string>
+    <string name="btn_addon_download">Download</string>
+    <string name="btn_addon_start">Start</string>
+    <string name="btn_addon_stop">Stop</string>
+    <string name="btn_addon_cfg">Config</string>
+    <string name="btn_addon_delete">Delete</string>
+    <string name="notif_standalone_channel">Standalone MCP Service</string>
+    <string name="notif_standalone_title">ForgeDock Local MCP</string>
+    <string name="notif_standalone_running">Listening on %1$s</string>
+    <string name="toast_url_copied">Copied URL to clipboard</string>
+    <string name="dialog_cf_title">Cloudflare Tunnel Config</string>
+    <string name="dialog_cf_hint">Leave empty for free Quick Tunnel, or paste Tunnel Token</string>
+    <string name="dialog_ngrok_title">ngrok Config</string>
+    <string name="dialog_ngrok_token_hint">ngrok Authtoken (required)</string>
+    <string name="dialog_ngrok_domain_hint">Static domain (optional, e.g. my-phone.ngrok-free.app)</string>
+    <string name="dialog_ts_title">Tailscale Funnel Config</string>
+    <string name="dialog_ts_key_hint">Tailscale Auth Key (optional; empty = login link)</string>
+    <string name="dialog_ts_funnel">Enable public Tailscale Funnel (HTTPS)</string>
+    <string name="btn_save">Save</string>
+    <string name="btn_cancel">Cancel</string>
 </resources>
+

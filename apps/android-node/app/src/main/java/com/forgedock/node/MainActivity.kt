@@ -9,8 +9,14 @@ import android.provider.Settings
 import android.widget.Button
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.view.MotionEvent
 import android.view.View
+import android.widget.CheckBox
 import android.widget.CompoundButton
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.EditText
 import android.widget.RadioGroup
 import android.widget.TextView
@@ -23,6 +29,10 @@ import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.lifecycleScope
 import com.forgedock.node.a11y.ForgeDockAccessibilityService
 import com.forgedock.node.exec.AndroidToolExecutor
+import com.forgedock.node.local.AddonKind
+import com.forgedock.node.local.AddonManager
+import com.forgedock.node.local.AddonStatus
+import com.forgedock.node.local.StandaloneServerService
 import com.forgedock.node.mesh.MeshClientService
 import com.forgedock.node.shizuku.ShizukuManager
 import com.forgedock.node.update.AppUpdater
@@ -49,6 +59,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rgEngineMode: RadioGroup
     private lateinit var btnToggleConnect: Button
     private lateinit var btnCheckUpdate: Button
+    private lateinit var tvLocalMcpStatus: TextView
+    private lateinit var tvLocalEndpoints: TextView
+    private lateinit var cbAllowLanTs: CheckBox
+    private lateinit var btnToggleLocalMcp: Button
     private var updateInProgress = false
 
     private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
@@ -63,7 +77,23 @@ class MainActivity : AppCompatActivity() {
         viewConnDot = findViewById(R.id.viewConnDot)
         tvShizukuStatus = findViewById(R.id.tvShizukuStatus)
         tvA11yStatus = findViewById(R.id.tvA11yStatus)
+        val svLogs = findViewById<ScrollView>(R.id.svLogs)
         tvLogs = findViewById(R.id.tvLogs)
+        val logTouchListener = View.OnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    if (svLogs.canScrollVertically(1) || svLogs.canScrollVertically(-1)) {
+                        svLogs.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    svLogs.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+            false
+        }
+        svLogs.setOnTouchListener(logTouchListener)
+        tvLogs.setOnTouchListener(logTouchListener)
         etHubUrl = findViewById(R.id.etHubUrl)
         etNodeId = findViewById(R.id.etNodeId)
         etToken = findViewById(R.id.etToken)
@@ -179,6 +209,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        setupStandaloneUi(cfg)
+
         if (NodeConfig.shouldKeepConnected(this) && !MeshClientService.running.value) {
             MeshClientService.ensureRunning(this, "activity_launch")
         }
@@ -187,6 +219,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshEngineStatus()
+        lifecycleScope.launch { AddonManager.refreshAll(this@MainActivity) }
     }
 
     override fun onDestroy() {
@@ -336,5 +369,267 @@ class MainActivity : AppCompatActivity() {
         updateInProgress = false
         btnCheckUpdate.isEnabled = true
         btnCheckUpdate.text = getString(R.string.btn_check_update_ver, BuildConfig.VERSION_NAME)
+    }
+
+    private fun setupStandaloneUi(cfg: NodeSettings) {
+        tvLocalMcpStatus = findViewById(R.id.tvLocalMcpStatus)
+        tvLocalEndpoints = findViewById(R.id.tvLocalEndpoints)
+        cbAllowLanTs = findViewById(R.id.cbAllowLanTs)
+        btnToggleLocalMcp = findViewById(R.id.btnToggleLocalMcp)
+
+        cbAllowLanTs.isChecked = cfg.localMcpAllowLan
+        cbAllowLanTs.setOnCheckedChangeListener { _, isChecked ->
+            val cur = NodeConfig.load(this)
+            NodeConfig.saveLocalServerConfig(this, cur.localMcpPort, isChecked)
+            if (StandaloneServerService.running.value) {
+                StandaloneServerService.start(this)
+            }
+        }
+
+        btnToggleLocalMcp.setOnClickListener {
+            val cur = NodeConfig.load(this)
+            NodeConfig.saveLocalServerConfig(this, cur.localMcpPort, cbAllowLanTs.isChecked)
+            if (StandaloneServerService.running.value) {
+                StandaloneServerService.stop(this)
+            } else {
+                StandaloneServerService.start(this)
+            }
+        }
+
+        findViewById<Button>(R.id.btnCopyMcp).setOnClickListener {
+            val cur = NodeConfig.load(this)
+            val ep = StandaloneServerService.endpoints.value.firstOrNull()?.second
+                ?: "http://127.0.0.1:${cur.localMcpPort}/mcp"
+            val snippet = """{"url":"$ep","headers":{"Authorization":"Bearer ${cur.localMcpToken}"}}"""
+            copyToClipboard("mcp_config", snippet)
+            Toast.makeText(this, getString(R.string.toast_mcp_copied), Toast.LENGTH_SHORT).show()
+        }
+
+        findViewById<Button>(R.id.btnResetLocalToken).setOnClickListener {
+            NodeConfig.regenerateLocalToken(this)
+            Toast.makeText(this, getString(R.string.toast_token_reset), Toast.LENGTH_SHORT).show()
+        }
+
+        lifecycleScope.launch {
+            StandaloneServerService.running.collectLatest { isRun ->
+                val cur = NodeConfig.load(this@MainActivity)
+                btnToggleLocalMcp.text = getString(if (isRun) R.string.btn_stop_local else R.string.btn_start_local)
+                btnToggleLocalMcp.backgroundTintList = ColorStateList.valueOf(
+                    Color.parseColor(if (isRun) "#DC2626" else "#10B981")
+                )
+                val bind = if (cur.localMcpAllowLan) "0.0.0.0:${cur.localMcpPort}" else "127.0.0.1:${cur.localMcpPort}"
+                tvLocalMcpStatus.text = if (isRun) {
+                    getString(R.string.status_local_running, bind)
+                } else {
+                    getString(R.string.status_local_stopped)
+                }
+                tvLocalMcpStatus.setTextColor(Color.parseColor(if (isRun) "#34D399" else "#E2E8F0"))
+            }
+        }
+
+        lifecycleScope.launch {
+            StandaloneServerService.endpoints.collectLatest { eps ->
+                if (eps.isEmpty()) {
+                    tvLocalEndpoints.visibility = View.GONE
+                } else {
+                    tvLocalEndpoints.visibility = View.VISIBLE
+                    tvLocalEndpoints.text = eps.joinToString("\n") { "${it.first}: ${it.second}" }
+                }
+            }
+        }
+
+        bindAddonRow(
+            AddonKind.CLOUDFLARED,
+            findViewById(R.id.tvAddonCfStatus),
+            findViewById(R.id.btnAddonCfAction),
+            findViewById(R.id.btnAddonCfCfg),
+            findViewById(R.id.btnAddonCfDel)
+        )
+        bindAddonRow(
+            AddonKind.NGROK,
+            findViewById(R.id.tvAddonNgrokStatus),
+            findViewById(R.id.btnAddonNgrokAction),
+            findViewById(R.id.btnAddonNgrokCfg),
+            findViewById(R.id.btnAddonNgrokDel)
+        )
+        bindAddonRow(
+            AddonKind.TSBRIDGE,
+            findViewById(R.id.tvAddonTsStatus),
+            findViewById(R.id.btnAddonTsAction),
+            findViewById(R.id.btnAddonTsCfg),
+            findViewById(R.id.btnAddonTsDel)
+        )
+    }
+
+    private fun bindAddonRow(
+        kind: AddonKind,
+        tvStatus: TextView,
+        btnAction: Button,
+        btnCfg: Button,
+        btnDel: Button
+    ) {
+        btnCfg.setOnClickListener { showAddonConfigDialog(kind) }
+        btnDel.setOnClickListener {
+            lifecycleScope.launch { AddonManager.uninstall(this@MainActivity, kind) }
+        }
+        btnAction.setOnClickListener {
+            val st = AddonManager.statuses.value[kind] ?: AddonStatus.NotInstalled
+            lifecycleScope.launch {
+                when (st) {
+                    is AddonStatus.NotInstalled, is AddonStatus.Error -> {
+                        val res = AddonManager.downloadAndInstall(this@MainActivity, kind)
+                        res.onFailure { e ->
+                            Toast.makeText(this@MainActivity, e.message ?: "Download failed", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    is AddonStatus.Installed -> {
+                        val res = AddonManager.startTunnel(this@MainActivity, kind)
+                        res.onFailure { e ->
+                            Toast.makeText(this@MainActivity, e.message ?: "Start failed", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    is AddonStatus.Running, is AddonStatus.AuthRequired, is AddonStatus.Starting -> {
+                        AddonManager.stopTunnel(this@MainActivity, kind)
+                    }
+                    is AddonStatus.Downloading -> Unit
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            AddonManager.statuses.collectLatest { map ->
+                val st = map[kind] ?: AddonStatus.NotInstalled
+                when (st) {
+                    AddonStatus.NotInstalled -> {
+                        tvStatus.text = getString(R.string.addon_not_installed, kind.approxSizeLabel)
+                        tvStatus.setTextColor(Color.parseColor("#94A3B8"))
+                        tvStatus.setOnClickListener(null)
+                        btnAction.isEnabled = true
+                        btnAction.text = getString(R.string.btn_addon_download)
+                        btnDel.visibility = View.GONE
+                    }
+                    is AddonStatus.Downloading -> {
+                        tvStatus.text = getString(R.string.addon_downloading, st.percent)
+                        tvStatus.setTextColor(Color.parseColor("#FBBF24"))
+                        btnAction.isEnabled = false
+                        btnDel.visibility = View.GONE
+                    }
+                    AddonStatus.Installed -> {
+                        tvStatus.text = getString(R.string.addon_installed)
+                        tvStatus.setTextColor(Color.parseColor("#93C5FD"))
+                        tvStatus.setOnClickListener(null)
+                        btnAction.isEnabled = true
+                        btnAction.text = getString(R.string.btn_addon_start)
+                        btnDel.visibility = View.VISIBLE
+                    }
+                    AddonStatus.Starting -> {
+                        tvStatus.text = getString(R.string.addon_starting)
+                        tvStatus.setTextColor(Color.parseColor("#FBBF24"))
+                        btnAction.isEnabled = true
+                        btnAction.text = getString(R.string.btn_addon_stop)
+                        btnDel.visibility = View.VISIBLE
+                    }
+                    is AddonStatus.Running -> {
+                        tvStatus.text = getString(R.string.addon_running, st.publicUrl)
+                        tvStatus.setTextColor(Color.parseColor("#34D399"))
+                        tvStatus.setOnClickListener {
+                            copyToClipboard(kind.id, st.publicUrl)
+                            Toast.makeText(this@MainActivity, getString(R.string.toast_url_copied), Toast.LENGTH_SHORT).show()
+                        }
+                        btnAction.isEnabled = true
+                        btnAction.text = getString(R.string.btn_addon_stop)
+                        btnDel.visibility = View.VISIBLE
+                    }
+                    is AddonStatus.AuthRequired -> {
+                        tvStatus.text = "${getString(R.string.addon_auth_needed)}: ${st.loginUrl}"
+                        tvStatus.setTextColor(Color.parseColor("#FBBF24"))
+                        tvStatus.setOnClickListener {
+                            copyToClipboard("tailscale_login", st.loginUrl)
+                            Toast.makeText(this@MainActivity, getString(R.string.toast_url_copied), Toast.LENGTH_SHORT).show()
+                        }
+                        btnAction.isEnabled = true
+                        btnAction.text = getString(R.string.btn_addon_stop)
+                        btnDel.visibility = View.VISIBLE
+                    }
+                    is AddonStatus.Error -> {
+                        tvStatus.text = st.message
+                        tvStatus.setTextColor(Color.parseColor("#F87171"))
+                        btnAction.isEnabled = true
+                        btnAction.text = getString(R.string.btn_addon_download)
+                        btnDel.visibility = View.VISIBLE
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showAddonConfigDialog(kind: AddonKind) {
+        val cfg = NodeConfig.load(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 12)
+        }
+        when (kind) {
+            AddonKind.CLOUDFLARED -> {
+                val et = EditText(this).apply {
+                    hint = getString(R.string.dialog_cf_hint)
+                    setText(cfg.cfTunnelToken)
+                }
+                container.addView(et)
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.dialog_cf_title)
+                    .setView(container)
+                    .setPositiveButton(R.string.btn_save) { _, _ ->
+                        NodeConfig.saveCloudflareConfig(this, et.text.toString())
+                    }
+                    .setNegativeButton(R.string.btn_cancel, null)
+                    .show()
+            }
+            AddonKind.NGROK -> {
+                val etToken = EditText(this).apply {
+                    hint = getString(R.string.dialog_ngrok_token_hint)
+                    setText(cfg.ngrokAuthToken)
+                }
+                val etDomain = EditText(this).apply {
+                    hint = getString(R.string.dialog_ngrok_domain_hint)
+                    setText(cfg.ngrokDomain)
+                }
+                container.addView(etToken)
+                container.addView(etDomain)
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.dialog_ngrok_title)
+                    .setView(container)
+                    .setPositiveButton(R.string.btn_save) { _, _ ->
+                        NodeConfig.saveNgrokConfig(this, etToken.text.toString(), etDomain.text.toString())
+                    }
+                    .setNegativeButton(R.string.btn_cancel, null)
+                    .show()
+            }
+            AddonKind.TSBRIDGE -> {
+                val etKey = EditText(this).apply {
+                    hint = getString(R.string.dialog_ts_key_hint)
+                    setText(cfg.tsAuthKey)
+                }
+                val cbFunnel = CheckBox(this).apply {
+                    text = getString(R.string.dialog_ts_funnel)
+                    isChecked = cfg.tsFunnelEnabled
+                }
+                container.addView(etKey)
+                container.addView(cbFunnel)
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.dialog_ts_title)
+                    .setView(container)
+                    .setPositiveButton(R.string.btn_save) { _, _ ->
+                        NodeConfig.saveTailscaleConfig(this, etKey.text.toString(), cbFunnel.isChecked)
+                    }
+                    .setNegativeButton(R.string.btn_cancel, null)
+                    .show()
+            }
+        }
+    }
+
+    private fun copyToClipboard(label: String, text: String) {
+        val cm = getSystemService(ClipboardManager::class.java)
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
     }
 }

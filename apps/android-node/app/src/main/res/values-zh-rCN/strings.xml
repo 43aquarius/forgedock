@@ -1,9 +1,10 @@
 <resources>
-    <string name="app_name">ForgeDock 节点</string>
-    <string name="a11y_description">ForgeDock Android 节点的可选无障碍引擎。如仅使用 Shizuku 隐身模式，可保持关闭。</string>
+    <string name="app_name">ForgeDock</string>
+    <string name="a11y_service_label">ForgeDock 无障碍</string>
+    <string name="a11y_description">ForgeDock的可选无障碍引擎。如仅使用 Shizuku 隐身模式，可保持关闭。</string>
 
     <!-- Header -->
-    <string name="title_main">ForgeDock Android 节点</string>
+    <string name="title_main">ForgeDock</string>
     <string name="subtitle_main">双引擎组网节点（Shizuku 隐身 + 按需无障碍）</string>
     <string name="btn_switch_lang">EN</string>
 
@@ -32,7 +33,7 @@
 
     <!-- Notification -->
     <string name="notif_channel_name">ForgeDock 组网保活服务</string>
-    <string name="notif_title">ForgeDock Android 节点</string>
+    <string name="notif_title">ForgeDock</string>
     <string name="notif_connecting">正在连接 Hub...</string>
     <string name="notif_connected">已连接：%1$s</string>
     <string name="notif_reconnecting">正在重连...</string>
@@ -95,4 +96,44 @@
     <!-- UI Sections -->
     <string name="section_hub_config">Hub 集群配置</string>
     <string name="section_permissions">权限与系统维护</string>
+
+    <!-- Standalone Mode & Optional Add-ons -->
+    <string name="section_standalone">单机模式与可选穿透</string>
+    <string name="standalone_subtitle">零下载直接支持本机（Termux）与官方 Tailscale；云端隧道按需一键下载。</string>
+    <string name="status_local_stopped">本机 MCP：未启动</string>
+    <string name="status_local_running">本机 MCP：运行中（%1$s）</string>
+    <string name="cb_allow_lan_ts">允许局域网与官方 Tailscale 访问（0.0.0.0）</string>
+    <string name="btn_start_local">启动本机 MCP</string>
+    <string name="btn_stop_local">停止本机 MCP</string>
+    <string name="btn_copy_mcp">复制 MCP 配置</string>
+    <string name="btn_reset_token">重置 Token</string>
+    <string name="toast_mcp_copied">已复制本机 MCP 地址与 Token</string>
+    <string name="toast_token_reset">已重新生成本机 MCP Token</string>
+    <string name="label_optional_addons">可选公网穿透组件（默认不下载）</string>
+    <string name="addon_not_installed">未下载（约 %1$s）</string>
+    <string name="addon_downloading">下载中... %1$d%%</string>
+    <string name="addon_installed">已下载（未启动）</string>
+    <string name="addon_starting">正在启动隧道...</string>
+    <string name="addon_running">运行中：%1$s</string>
+    <string name="addon_auth_needed">点击复制 Tailscale 登录链接</string>
+    <string name="btn_addon_download">下载</string>
+    <string name="btn_addon_start">启动</string>
+    <string name="btn_addon_stop">停止</string>
+    <string name="btn_addon_cfg">配置</string>
+    <string name="btn_addon_delete">删除</string>
+    <string name="notif_standalone_channel">单机本机 MCP 服务</string>
+    <string name="notif_standalone_title">ForgeDock 本机 MCP</string>
+    <string name="notif_standalone_running">正在监听 %1$s</string>
+    <string name="toast_url_copied">已复制链接到剪贴板</string>
+    <string name="dialog_cf_title">Cloudflare Tunnel 配置</string>
+    <string name="dialog_cf_hint">留空使用免账号 Quick Tunnel，或粘贴 Tunnel Token</string>
+    <string name="dialog_ngrok_title">ngrok 配置</string>
+    <string name="dialog_ngrok_token_hint">ngrok Authtoken（必填）</string>
+    <string name="dialog_ngrok_domain_hint">固定域名（可选，如 my-phone.ngrok-free.app）</string>
+    <string name="dialog_ts_title">Tailscale Funnel 配置</string>
+    <string name="dialog_ts_key_hint">Tailscale Auth Key（可选，留空则弹出登录链接）</string>
+    <string name="dialog_ts_funnel">开启公网 Tailscale Funnel（HTTPS）</string>
+    <string name="btn_save">保存</string>
+    <string name="btn_cancel">取消</string>
 </resources>
+
